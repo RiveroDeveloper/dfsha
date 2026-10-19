@@ -1,0 +1,50 @@
+#!/bin/bash
+set -euo pipefail
+
+exec > >(tee -a /var/log/dfsha-bootstrap.log | logger -t dfsha-bootstrap) 2>&1
+
+dnf install -y docker git xfsprogs
+systemctl enable --now docker
+
+git clone --depth 1 --branch "${source_ref}" "${source_repository}" /opt/dfsha
+cd /opt/dfsha
+docker build --file "${dockerfile}" --tag "${image_tag}" .
+
+%{ if role == "datanode" ~}
+DATA_DEVICE=""
+for attempt in $(seq 1 60); do
+  ROOT_SOURCE=$(findmnt -n -o SOURCE /)
+  ROOT_PARENT=$(lsblk -n -o PKNAME "$ROOT_SOURCE" | head -n 1)
+  ROOT_DISK="/dev/$ROOT_PARENT"
+
+  for candidate in $(lsblk -d -n -o NAME | sed 's#^#/dev/#'); do
+    if [ "$candidate" != "$ROOT_DISK" ]; then
+      DATA_DEVICE="$candidate"
+      break
+    fi
+  done
+
+  if [ -n "$DATA_DEVICE" ]; then
+    break
+  fi
+  sleep 2
+done
+
+if [ -z "$DATA_DEVICE" ]; then
+  echo "DataNode EBS volume did not appear within 120 seconds" >&2
+  exit 1
+fi
+
+if ! blkid "$DATA_DEVICE" >/dev/null 2>&1; then
+  mkfs -t xfs "$DATA_DEVICE"
+fi
+
+mkdir -p /var/lib/dfsha
+mount "$DATA_DEVICE" /var/lib/dfsha
+DATA_UUID=$(blkid -s UUID -o value "$DATA_DEVICE")
+if ! grep -q "$DATA_UUID" /etc/fstab; then
+  echo "UUID=$DATA_UUID /var/lib/dfsha xfs defaults,nofail 0 2" >> /etc/fstab
+fi
+%{ endif ~}
+
+echo "Bootstrap complete for ${role}; image ${image_tag} is ready."

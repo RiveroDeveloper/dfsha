@@ -29,6 +29,19 @@ storage/
 .env
 .env.local
 
+# Terraform state, provider cache, plans and local credentials
+**/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.tfvars
+!*.tfvars.example
+crash.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+
 # IDEs and editors
 .vscode/
 .idea/

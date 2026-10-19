@@ -414,4 +414,8 @@ instalación de producción. TLS para HTTP/gRPC, mTLS, cifrado AES-256-GCM,
 reglas de firewall cloud y failover automático de PostgreSQL siguen pendientes.
 Revisa [issue 07](docs/issues/07-security-tls-and-encryption.md) y
 [issue 09](docs/issues/09-docker-compose-and-cloud-deploy.md) antes de planear
-un despliegue fuera de la máquina local.
+un despliegue fuera de la máquina local. Hay una base de infraestructura
+académica con Terraform para AWS y RDS en
+[deploy/aws/README.md](deploy/aws/README.md); no abre servicios a Internet y
+no debe confundirse con un despliegue listo para producción mientras TLS/mTLS
+siga pendiente.
