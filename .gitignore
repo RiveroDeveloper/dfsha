@@ -15,7 +15,7 @@ build/
 dist/
 *.egg-info/
 
-# Generated gRPC stubs (built from proto/*.proto, see docs/grpc_block_service.md)
+# Generated gRPC stubs (built from proto/*.proto, see docs/GRPC_BLOCK_SERVICE.md)
 *_pb2.py
 *_pb2_grpc.py
 *_pb2.pyi

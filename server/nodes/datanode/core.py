@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 
 
 class DataNode:
-    """Nodo de datos responsable de almacenar bloques y responder al NameNode."""
+    """Data node that stores blocks and answers to the NameNode."""
 
     def __init__(
         self,
@@ -157,7 +157,7 @@ class DataNode:
         return {}
 
     async def run(self):
-        """Ciclo de vida principal del DataNode: registro y tareas en paralelo."""
+        """Main life cycle of the DataNode: registration and parallel tasks."""
         try:
             await self.register_with_namenode()
             await self.send_block_report()
@@ -185,11 +185,11 @@ class DataNode:
             await self._http_client.aclose()
 
     # -------------------------------------------------------------------------
-    # Comunicación REST con el NameNode
+    # REST communication with the NameNode
     # -------------------------------------------------------------------------
 
     async def register_with_namenode(self) -> dict[str, Any]:
-        """Envía el registro inicial HTTP POST /v1/nodes/register al NameNode."""
+        """Send the initial POST /v1/nodes/register to the NameNode."""
         total_capacity, used_capacity = self.storage.get_disk_usage()
         free_bytes = max(0, total_capacity - used_capacity)
         payload = {
@@ -208,7 +208,7 @@ class DataNode:
         return res
 
     async def heartbeat_loop(self):
-        """Envía latidos periódicos al NameNode y procesa comandos recibidos."""
+        """Send periodic heartbeats to the NameNode and run the commands it returns."""
         while not self._stop_event.is_set():
             try:
                 total_capacity, used_capacity = self.storage.get_disk_usage()
@@ -232,7 +232,7 @@ class DataNode:
                 pass
 
     async def send_block_report(self) -> dict[str, Any]:
-        """Escanea bloques locales y envía un informe completo al NameNode."""
+        """Scan the local blocks and send a full report to the NameNode."""
         blocks = self.storage.scan_blocks()
         payload = {
             "node_id": self.node_id,
@@ -245,7 +245,7 @@ class DataNode:
         return res
 
     async def block_report_loop(self):
-        """Bucle periódico de reporte de bloques o activado ante cambio de término."""
+        """Report blocks periodically, or at once when the term changes."""
         while not self._stop_event.is_set():
             try:
                 # Wait either for report interval or immediate trigger event
@@ -270,7 +270,7 @@ class DataNode:
                 logger.warning("DataNode %s block report failed: %s", self.node_id, e)
 
     async def notify_block_received(self, block_id: str, size: int, checksum: str) -> None:
-        """Notifica al NameNode que un bloque ha sido completado y verificado."""
+        """Tell the NameNode that a block was completed and verified."""
         payload = {
             "node_id": self.node_id,
             "block_id": block_id,
@@ -280,11 +280,11 @@ class DataNode:
         try:
             await self._post("/v1/nodes/block-received", payload, max_retries=2)
         except Exception:
-            # Encolar para reintentar en outbox_flush_loop
+            # Queue it so outbox_flush_loop retries it
             await self._pending_block_receipts.put((block_id, size, checksum))
 
     async def notify_block_corrupt(self, block_id: str) -> None:
-        """Elimina la copia local corrupta y notifica al NameNode."""
+        """Delete the corrupt local copy and tell the NameNode."""
         self.storage.delete_block(block_id)
         payload = {
             "node_id": self.node_id,
@@ -301,7 +301,7 @@ class DataNode:
             )
 
     async def outbox_flush_loop(self):
-        """Reintenta notificaciones de block-received pendientes en caso de fallos transitorios."""
+        """Retry the pending block-received notifications after transient failures."""
         while not self._stop_event.is_set():
             try:
                 block_id, size, checksum = await asyncio.wait_for(
@@ -316,7 +316,7 @@ class DataNode:
                 try:
                     await self._post("/v1/nodes/block-received", payload, max_retries=1)
                 except Exception:
-                    # Si falla, volver a encolar con breve retardo
+                    # If it fails, queue it again after a short delay
                     await asyncio.sleep(1.0)
                     await self._pending_block_receipts.put((block_id, size, checksum))
                 finally:
@@ -327,7 +327,7 @@ class DataNode:
                 pass
 
     async def handle_commands(self, commands: list[dict]):
-        """Ejecuta las órdenes que el NameNode devuelve en el heartbeat."""
+        """Run the orders the NameNode returns in the heartbeat."""
         for cmd in commands:
             command_term = cmd.get("term", self.current_term)
             if command_term < self.current_term:
@@ -379,18 +379,18 @@ class DataNode:
             )
 
     # -------------------------------------------------------------------------
-    # Servidor gRPC de Bloques y Pipeline
+    # gRPC server for blocks and the pipeline
     # -------------------------------------------------------------------------
 
     async def start_grpc_server(self):
-        """Inicia el servidor gRPC asíncrono para atender WriteBlock y ReadBlock."""
+        """Start the asynchronous gRPC server for WriteBlock and ReadBlock."""
         self.grpc_server = grpc.aio.server(
             interceptors=[BlockTokenInterceptor(self.settings.block_token_secret)]
         )
         pb2_grpc.add_BlockServiceServicer_to_server(
             BlockServiceImpl(self), self.grpc_server
         )
-        # TODO(security): TLS en lugar de puerto inseguro (API.md seccion 2.3)
+        # TODO(security): TLS instead of an insecure port (API.md section 2.3)
         self.grpc_server.add_insecure_port(f"{self.grpc_host}:{self.grpc_port}")
 
         await self.grpc_server.start()
@@ -405,7 +405,7 @@ class DataNode:
     async def replicate_block_to_node(
         self, block_id: str, target_address: str, token: str | None = None
     ):
-        """Envía una copia de un bloque local hacia otro DataNode por gRPC."""
+        """Send a copy of a local block to another DataNode over gRPC."""
         size, checksum = self.storage.get_block_info(block_id)
 
         logger.debug(

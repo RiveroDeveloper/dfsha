@@ -155,7 +155,7 @@ class TestPartitioning:
         assert len(placements) > 3
 
     def test_with_five_nodes_no_node_holds_every_block_of_a_file(self):
-        """Partitioning in the sense of the statement: no node has the whole file."""
+        """Partitioning: no node has the whole file."""
         rng = random.Random(11)
         nodes = cluster(5)
         held: Counter[str] = Counter()

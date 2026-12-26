@@ -53,9 +53,9 @@ def main() -> None:
         namenode_urls=args.namenode_urls,
     )
     try:
-        asyncio.run(node.run())  # arranca el bucle de eventos principal
+        asyncio.run(node.run())  # starts the main event loop
     except KeyboardInterrupt:
-        print(f"\n[DataNode {args.id}] Detenido por el usuario.")
+        print(f"\n[DataNode {args.id}] Stopped by the user.")
 
 
 if __name__ == "__main__":

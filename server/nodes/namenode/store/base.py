@@ -28,7 +28,7 @@ from server.nodes.namenode.models import (
     FileStatus,
 )
 
-#: Parent of every user's home (``ARCHITECTURE.md`` Section 16, decision 20).
+#: Parent of every user's home (``ARCHITECTURE.md`` Section 14, decision 20).
 USERS_DIR = "/users"
 
 

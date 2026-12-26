@@ -6,7 +6,7 @@ the chain, and be readable from any of them.
 
 The nodes are started in-process on free ports, so the test needs no manual
 setup. The equivalent manual procedure, used for the demo, is in
-docs/grpc_block_service.md.
+docs/GRPC_BLOCK_SERVICE.md.
 """
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ from server.nodes.datanode.core import DataNode
 pytestmark = pytest.mark.integration
 
 CHUNK = 16 * 1024
-BLOCK = b"Hola Mundo Distribuido! Este es un bloque de prueba gRPC replicado." * 1000
+BLOCK = b"Hello, distributed world! This is a replicated gRPC test block." * 1000
 TOKEN_SECRET = "integration-test-secret"
 
 

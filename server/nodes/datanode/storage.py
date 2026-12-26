@@ -9,50 +9,50 @@ import shutil
 
 
 class StorageManager:
-    """Gestiona el almacenamiento físico de bloques binarios en el disco local."""
+    """Manages the physical storage of blocks on the local disk."""
 
     def __init__(self, storage_dir: str):
-        self.storage_dir = storage_dir  # ruta de la carpeta donde se guardan los bloques
-        os.makedirs(self.storage_dir, exist_ok=True)  # crea la carpeta si no existe
+        self.storage_dir = storage_dir  # folder where the blocks are stored
+        os.makedirs(self.storage_dir, exist_ok=True)  # create the folder if it does not exist
 
     def get_block_path(self, block_id: str) -> str:
-        """Devuelve la ruta absoluta en disco del archivo del bloque."""
+        """Return the path of the block's file on disk."""
         return os.path.join(self.storage_dir, f"{block_id}.dat")
 
     def get_temp_block_path(self, block_id: str) -> str:
-        """Devuelve la ruta de un archivo temporal antes de validar su integridad."""
-        return os.path.join(self.storage_dir, f"{block_id}.tmp")  # ruta temporal mientras se reciben chunks
+        """Return the path of the temporary file used until its integrity is checked."""
+        return os.path.join(self.storage_dir, f"{block_id}.tmp")  # temporary path while chunks arrive
 
     def get_block_checksum_path(self, block_id: str) -> str:
         """Return the sidecar path containing the committed block size and hash."""
         return os.path.join(self.storage_dir, f"{block_id}.sha256")
 
     def count_blocks(self) -> int:
-        """Cuenta los bloques definitivos almacenados en este nodo."""
+        """Count the final blocks stored on this node."""
         return len([f for f in os.listdir(self.storage_dir) if f.endswith(".dat")])
 
     def write_block(self, block_id: str, data: bytes) -> str:
-        """Escribe un bloque completo en el disco y retorna su hash SHA-256."""
-        path = self.get_block_path(block_id)  # obtiene la ruta de destino
-        with open(path, "wb") as f:  # abre en modo binario de escritura
-            f.write(data)  # escribe los bytes en disco
+        """Write a whole block to disk and return its SHA-256."""
+        path = self.get_block_path(block_id)
+        with open(path, "wb") as f:
+            f.write(data)
         checksum = hashlib.sha256(data).hexdigest()
         self.write_block_info(block_id, len(data), checksum)
         return checksum
 
     def read_block(self, block_id: str) -> bytes:
-        """Lee y devuelve los bytes del bloque desde el disco local."""
-        path = self.get_block_path(block_id)  # ruta del bloque solicitado
-        if not os.path.exists(path):  # valida si el archivo existe fisicamente
-            raise FileNotFoundError(f"Bloque {block_id} no existe en este nodo.")
-        with open(path, "rb") as f:  # lee en modo binario
+        """Read a block from the local disk and return its bytes."""
+        path = self.get_block_path(block_id)
+        if not os.path.exists(path):
+            raise FileNotFoundError(f"Block {block_id} does not exist on this node.")
+        with open(path, "rb") as f:
             return f.read()
 
     def get_block_info(self, block_id: str) -> tuple[int, str]:
         """Return a block's size and SHA-256 without loading it into memory."""
         path = self.get_block_path(block_id)
         if not os.path.exists(path):
-            raise FileNotFoundError(f"Bloque {block_id} no existe en este nodo.")
+            raise FileNotFoundError(f"Block {block_id} does not exist on this node.")
 
         checksum_path = self.get_block_checksum_path(block_id)
         if os.path.exists(checksum_path):
@@ -92,10 +92,10 @@ class StorageManager:
         os.replace(temp_path, self.get_block_checksum_path(block_id))
 
     def scan_blocks(self) -> list[dict[str, str | int]]:
-        """Escanear bloques definitivos (*.dat) en el almacenamiento local.
+        """Scan the final blocks (*.dat) in the local storage.
 
-        Excluye explícitamente archivos temporales (*.tmp) y sidecars (*.sha256).
-        Devuelve una lista de diccionarios con formato requerido por NameNode:
+        Temporary files (*.tmp) and sidecars (*.sha256) are left out.
+        Returns a list of dictionaries in the format the NameNode expects:
         [{'block_id': str, 'size': int, 'checksum': str}, ...]
         """
         blocks: list[dict[str, str | int]] = []
@@ -113,12 +113,12 @@ class StorageManager:
                         "checksum": checksum,
                     })
                 except (OSError, FileNotFoundError):
-                    # Si el archivo fue borrado concurrentemente o está inaccesible, se omite
+                    # Skip files deleted meanwhile or that can not be read
                     continue
         return blocks
 
     def delete_block(self, block_id: str) -> bool:
-        """Elimina un bloque huérfano o corrupto del disco local de forma idempotente."""
+        """Delete an orphan or corrupt block from the local disk; safe to repeat."""
         deleted = False
         path = self.get_block_path(block_id)
         if os.path.exists(path):
@@ -145,6 +145,6 @@ class StorageManager:
         return deleted
 
     def get_disk_usage(self) -> tuple[int, int]:
-        """Calcula el espacio total y usado en disco (en bytes)."""
-        usage = shutil.disk_usage(self.storage_dir)  # consulta al sistema operativo
-        return usage.total, usage.used  # retorna (capacidad_total, espacio_usado)
+        """Return the total and used disk space, in bytes."""
+        usage = shutil.disk_usage(self.storage_dir)
+        return usage.total, usage.used

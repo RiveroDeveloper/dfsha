@@ -688,7 +688,7 @@ class Namenode:
         """Creates or refreshes a DataNode. Replica locations already known survive.
 
         Called on startup, after a restart, and whenever a heartbeat was answered
-        with ``NODE_NOT_REGISTERED`` (``ARCHITECTURE.md`` Section 16, decision 19).
+        with ``NODE_NOT_REGISTERED`` (``ARCHITECTURE.md`` Section 14, decision 19).
         """
         if not node_id or not isinstance(node_id, str):
             raise DfshaError(ErrorCode.BAD_REQUEST, "node_id must be a non-empty string")

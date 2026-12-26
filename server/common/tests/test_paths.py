@@ -19,7 +19,7 @@ class TestValidPaths:
         assert split_path("/users/ana/") == split_path("/users/ana")
 
     def test_unicode_names_are_allowed(self):
-        assert split_path("/users/ana/informe-año.txt") == ["users", "ana", "informe-año.txt"]
+        assert split_path("/users/ana/café-menu.txt") == ["users", "ana", "café-menu.txt"]
 
     def test_a_name_at_the_limit_is_accepted(self):
         assert split_path("/" + "a" * MAX_NAME_BYTES) == ["a" * MAX_NAME_BYTES]

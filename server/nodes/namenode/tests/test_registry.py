@@ -127,7 +127,7 @@ class TestLiveness:
         assert not nn.cluster.datanodes["dn1"].is_alive
 
     def test_a_node_that_registers_and_never_beats_is_eventually_marked_dead(self, nn, clock):
-        """ARCHITECTURE.md Appendix A.2 #2: the original code compared a monotonic reading
+        """The original code compared a monotonic reading
         against wall-clock defaults, so such a node was never declared dead."""
         nn.register_datanode("silent", "s:9000", "s.example.com:9000", GIB)
         clock.advance(100)

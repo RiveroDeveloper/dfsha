@@ -2,7 +2,7 @@
 
 Every tunable in ``API.md`` Section 1 lives here with its contract default, so
 the NameNode, the DataNode and the tests cannot drift apart. Sizes are
-**binary** throughout (MiB, GiB) — ``ARCHITECTURE.md`` Section 16, decision 17.
+**binary** throughout (MiB, GiB) — ``ARCHITECTURE.md`` Section 14, decision 17.
 
 Usage::
 

@@ -9,7 +9,7 @@ from server.common.config import ConfigError, GiB, MiB, Settings, load_settings
 
 
 def test_defaults_match_the_contract():
-    """API.md Section 1 and ARCHITECTURE.md Section 16, decisions 16 to 18."""
+    """API.md Section 1 and ARCHITECTURE.md Section 14, decisions 16 to 18."""
     s = Settings()
     assert s.block_size == 64 * MiB          # decision 16, not the code's 4 MB
     assert s.block_chunk_size == 1 * MiB
