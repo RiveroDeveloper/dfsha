@@ -73,6 +73,11 @@ class NameNodeHTTP:
                     )
                 except httpx.RequestError as error:
                     last_error = error
+                    if not safe and isinstance(
+                        error, (httpx.ConnectError, httpx.ConnectTimeout)
+                    ):
+                        # Nothing was sent, so another NameNode can take the request.
+                        urls.extend(url for url in self.base_urls if url not in urls)
                     continue
 
                 try:
