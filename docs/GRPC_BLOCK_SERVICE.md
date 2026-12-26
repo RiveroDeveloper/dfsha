@@ -101,7 +101,7 @@ python -m server.nodes.datanode --id dn2 --port 9002 --storage ./data/dn2
 Expected on startup:
 
 ```text
-[DataNode dn1] Servidor gRPC activo en 127.0.0.1:9001 (Almacenamiento: ./data/dn1)
+DataNode dn1 gRPC server listening on 127.0.0.1:9001 (storage=./data/dn1)
 ```
 
 Send a block to `dn1` with `pipeline=["127.0.0.1:9002"]` and both `./data/dn1/<block_id>.dat` and `./data/dn2/<block_id>.dat` appear, with identical contents.
@@ -119,5 +119,4 @@ Section references are to [`API.md`](API.md) unless stated otherwise.
 | TLS on the block channel (channels are insecure today) | Encryption in transit | Section 2.3 |
 | AES-256-GCM encryption at rest | Encryption in storage | Section 2.3 |
 | Mutual TLS between DataNodes | Node-to-node identity | Section 2 |
-| REST calls to the NameNode: `register`, `heartbeat`, `block-report`, `block-received`, `block-corrupt` | Without these the NameNode cannot count replicas, detect dead nodes or order repairs | Section 7 |
 | Server reflection for `grpcurl` in development | Debuggability | Section 6.5 |

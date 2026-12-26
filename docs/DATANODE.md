@@ -1,76 +1,88 @@
-# Estado del DataNode: Capacidades Actuales y Pendientes
+# DataNode: what it does and what is pending
 
-Documento de análisis del estado del **DataNode** en la arquitectura de DFSha, evaluando sus responsabilidades, capacidades implementadas y pendientes de cara a los requisitos del sistema.
+## 1. Current capabilities
 
----
+### Data plane (gRPC)
 
-## 1. Capacidades Actuales (Lo que el DataNode puede hacer hoy)
+- **Pipeline writes (`WriteBlock`)**
+  - Receives blocks as a stream from clients or other DataNodes.
+  - Forwards the chunks to the next node of the `pipeline` while receiving them.
+  - Isolates downstream nodes that are down (`failed_downstream`) without
+    affecting the local copy.
+  - Checks the SHA-256 of the received bytes against the header before keeping
+    the file.
+  - Moves the temporary file (`.tmp`) to the final block (`.dat`) atomically and
+    writes a `.sha256` sidecar with the size and hash.
+- **Ranged reads (`ReadBlock`)**
+  - Reads any `offset` and `length` without loading the whole block in memory.
+  - Checks the SHA-256 when the whole block is read.
+- **Block and health queries (`StatBlock`, `Health`)**
+  - `StatBlock` returns the size and checksum of a local block without its bytes.
+  - `Health` reports the state (`ok`/`degraded`), free disk space and number of
+    blocks.
+- **Token authentication (`BlockTokenInterceptor`)**
+  - Validates the HMAC tokens (`x-block-token`) signed by the NameNode on every
+    block call, including their expiry and allowed operation.
+- **Directed replication (`replicate_block_to_node`)**
+  - Acts as a gRPC client to stream a local block to another DataNode when the
+    NameNode orders it.
 
-El DataNode cuenta con sus dos planos fundamentales completamente operativos e integrados:
+### Control plane and local storage (REST)
 
-### A. Plano de Datos (Data Plane - gRPC)
-- **Escritura en Pipeline (`WriteBlock`)**:
-  - Recepción de bloques binarios mediante streaming desde clientes u otros DataNodes.
-  - Reenvío concurrente de chunks hacia el siguiente nodo de la cadena (`pipeline`).
-  - Aislamiento de nodos downstream caídos (`failed_downstream`) sin comprometer el almacenamiento de la copia local.
-  - Verificación independiente del hash SHA-256 de los bytes recibidos contra el encabezado antes de consolidar el archivo en disco.
-  - Transición atómica de archivo temporal (`.tmp`) a bloque definitivo (`.dat`) y creación de metadata sidecar (`.sha256`) con tamaño y hash.
-- **Lectura por Rangos (`ReadBlock`)**:
-  - Lectura eficiente con `offset` y `length` arbitrarios (permite lecturas y accesos aleatorios sin cargar el bloque entero en memoria RAM).
-  - Verificación de integridad SHA-256 cuando se lee el bloque completo.
-- **Consultas de Bloque y Salud (`StatBlock`, `Health`)**:
-  - `StatBlock`: Retorna el tamaño y checksum de un bloque local sin transferir el contenido binario.
-  - `Health`: Reporta estado (`ok`/`degraded`), espacio libre en disco y cantidad de bloques almacenados.
-- **Autenticación por Token gRPC (`BlockTokenInterceptor`)**:
-  - Validación de tokens criptográficos HMAC (`x-block-token`) firmados por el NameNode en cada llamada a `WriteBlock` y `ReadBlock`, verificando expiración y operación permitida.
-- **Replicación Dirigida (`replicate_block_to_node`)**:
-  - Funciona como cliente gRPC para leer un bloque local y transferirlo por streaming a otro DataNode cuando el NameNode lo instruye.
+- **Registration (`POST /v1/nodes/register`)**
+  - Reads the real capacity and free space of the disk (`shutil.disk_usage`).
+  - Publishes separate addresses for other DataNodes (`internal_addr`) and for
+    clients (`public_addr`).
+  - Takes the heartbeat and report intervals assigned by the NameNode.
+- **Heartbeats and commands (`POST /v1/nodes/heartbeat`)**
+  - Sends periodic heartbeats with the free and used space.
+  - Receives and runs `delete` and `replicate` orders.
+- **Leadership fencing by `term`**
+  - Discards commands from older terms, which protects it from stale leaders.
+  - When it sees a newer term, it updates its own and sends a full block report
+    at once, so the new leader can rebuild the replica map in memory.
+- **Disk inventory (`scan_blocks`, `POST /v1/nodes/block-report`)**
+  - Scans final `.dat` files only, ignoring `.tmp` transfers and `.sha256` files.
+  - Sends the full inventory of replicas periodically.
+- **Real-time notifications**
+  - Sends `POST /v1/nodes/block-received` when a gRPC write succeeds.
+  - Sends `POST /v1/nodes/block-corrupt` when a read or integrity check fails,
+    and deletes the damaged local copy.
+  - Keeps an in-memory outbox with a retry loop (`outbox_flush_loop`) for short
+    network cuts.
+- **Idempotent deletion (`delete_block`)**
+  - Removes the `.dat`, `.sha256` and any leftover `.tmp` file, and does not fail
+    if the block was already gone.
 
-### B. Plano de Control y Almacenamiento (Control Plane - REST + Almacenamiento Local)
-- **Registro Automático (`POST /v1/nodes/register`)**:
-  - Consulta y calcula la capacidad total y espacio libre real en disco (`shutil.disk_usage`).
-  - Publica direcciones independientes para red interna entre DataNodes (`internal_addr`) y red pública para clientes (`public_addr`).
-  - Negocia dinámicamente los intervalos de latidos y reportes asignados por el NameNode.
-- **Latidos y Comandos (`POST /v1/nodes/heartbeat`)**:
-  - Envío de latidos periódicos automáticos con espacio libre y usado actualizado.
-  - Recepción y ejecución de órdenes de borrado (`delete`) y replicación (`replicate`).
-- **Fencing de Liderazgo por Término (`term`)**:
-  - Descarta comandos provenientes de términos inferiores (protección contra órdenes de líderes desactualizados o zombis).
-  - Si detecta un término mayor, actualiza su término y dispara de inmediato un reporte completo de bloques para que el nuevo líder reconstruya el mapa de réplicas en memoria.
-- **Inventario y Escaneo de Disco (`scan_blocks` & `POST /v1/nodes/block-report`)**:
-  - Escaneo estricto de archivos definitivos `.dat`, ignorando temporales `.tmp` de transferencias en curso y archivos `.sha256`.
-  - Envío periódico del inventario completo de réplicas hacia el NameNode.
-- **Notificaciones en Tiempo Real**:
-  - Disparo de `POST /v1/nodes/block-received` al completar exitosamente una escritura gRPC.
-  - Disparo de `POST /v1/nodes/block-corrupt` ante fallos de lectura o integridad, eliminando automáticamente la copia local dañada.
-  - Cola en memoria (outbox) con bucle de reintento (`outbox_flush_loop`) ante cortes de red transitorios con el NameNode.
-- **Borrado Idempotente (`delete_block`)**:
-  - Eliminación segura de archivos `.dat`, `.sha256` y cualquier `.tmp` residual sin arrojar excepciones si el bloque ya fue retirado.
+## 2. Pending
 
----
+### Encryption at rest (AES-256-GCM)
 
-## 2. Capacidades Pendientes (Lo que le falta al DataNode)
+Blocks are currently stored unencrypted. The design is:
 
-Las siguientes características corresponden a los issues de seguridad e infraestructura transversal del sistema:
+- `DATANODE_MASTER_KEY`: 32 random bytes encoded in Base64.
+- One key per block, derived with HKDF-SHA256 from the `block_id`.
+- AES-256-GCM with a fresh random 96-bit nonce before writing the `.dat` file.
+- A versioned header with magic, version, nonce, plaintext size and GCM tag.
+- Tag validation on every read; on failure, answer `DATA_LOSS`, notify
+  `block-corrupt` and delete the damaged copy.
 
-### A. Cifrado en Reposo (AES-256-GCM at rest — Issue 07)
-*Actualmente los bloques se guardan como texto plano en disco.*
-- **Requisitos:**
-  - Configurar `DATANODE_MASTER_KEY` (32 bytes aleatorios codificados en Base64).
-  - Derivar una clave única por bloque utilizando HKDF-SHA256 con el `block_id` como salt/info.
-  - Cifrar el bloque con AES-256-GCM y un nonce aleatorio fresco de 96 bits antes de persistirlo en el archivo `.dat`.
-  - Almacenar encabezado versionado que incluya: magic, versión, nonce, tamaño en texto plano y authentication tag GCM.
-  - Validar el authentication tag GCM en cada lectura (`ReadBlock`); ante un fallo de autenticación, responder con `DATA_LOSS`, notificar `block-corrupt` y eliminar la copia local dañada.
+### Encryption in transit (TLS/mTLS)
 
-### B. Cifrado en Tránsito y mTLS (TLS/mTLS — Issue 07)
-*Actualmente gRPC utiliza canales inseguros y HTTP no cuenta con certificados mutuos.*
-- **Requisitos:**
-  - Habilitar TLS en el servidor gRPC usando certificados de servidor (`grpc.ssl_server_credentials`).
-  - **mTLS entre DataNodes:** En llamadas de replicación interna DataNode ↔ DataNode, autenticarse mutuamente con certificados de cliente validados contra la Autoridad Certificadora (CA) del clúster.
-  - Validar los certificados del NameNode contra la CA del clúster en las conexiones HTTPS salientes.
+gRPC currently uses insecure channels, and HTTP has no mutual certificates. The
+design is:
 
-### C. Métrica de Transferencias Activas (`active_transfers`)
-- Contabilizar los streams concurrentes de lectura y escritura activos para enviar `active_transfers` en el payload del heartbeat (`API.md` Sección 7), facilitando un balanceo de carga óptimo por parte del NameNode.
+- TLS on the gRPC server (`grpc.ssl_server_credentials`).
+- Mutual TLS between DataNodes, validated against the cluster's certificate
+  authority.
+- Validation of the NameNode certificates against that same authority.
 
-### D. Scrubber de Disco en Segundo Plano (Opcional / Deseable)
-- Tarea en segundo plano que recorra periódicamente los bloques en disco verificando su checksum SHA-256 y tag GCM para detectar *bit rot* (corrupción silenciosa de hardware) de forma proactiva antes de que un cliente intente leer el bloque.
+### Active transfer metric (`active_transfers`)
+
+Count the open read and write streams and send them in the heartbeat
+([API.md](API.md), Section 7), so the NameNode can balance the load better.
+
+### Background scrubber (optional)
+
+A task that periodically checks the SHA-256 and GCM tag of the blocks on disk, to
+find silent corruption before a client reads the block.

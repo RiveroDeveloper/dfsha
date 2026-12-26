@@ -2,7 +2,7 @@
 
 Code-level reference for `server/nodes/namenode/models.py`. It complements [`ARCHITECTURE.md`](ARCHITECTURE.md) (Section 5 explains the design, this file gives the Python shape) and follows the contract in [`API.md`](API.md). If they disagree, `API.md` wins for what crosses the wire and `ARCHITECTURE.md` wins for design.
 
-Replaces the earlier Spanish document "Documentación de Modelos de Metadatos del NameNode". Everything that document described is kept; what changed is listed in Section 8.
+Replaces an earlier model document. Everything that document described is kept; what changed is listed in Section 8.
 
 ---
 
@@ -88,7 +88,7 @@ classDiagram
     ClusterState ..> BlockMetadata : replicas by block_id
 ```
 
-`replicas` and `pipelines` are **not** fields of `BlockMetadata` in this version: they are soft state, so they live in `ClusterState` keyed by `block_id`. This keeps a `BlockMetadata` row identical to its PostgreSQL row and makes it impossible to persist replica locations by accident. (If the team prefers the convenience of `block.replicas`, keep them as fields but mark them `repr=False, compare=False` and never write them to the database; the store must ignore them.)
+`replicas` and `pipelines` are **not** fields of `BlockMetadata` in this version: they are soft state, so they live in `ClusterState` keyed by `block_id`. This keeps a `BlockMetadata` row identical to its PostgreSQL row and makes it impossible to persist replica locations by accident. (If you prefer the convenience of `block.replicas`, keep them as fields but mark them `repr=False, compare=False` and never write them to the database; the store must ignore them.)
 
 ---
 
@@ -140,7 +140,7 @@ The whole logical file.
 
 | Field | Type | Description |
 |---|---|---|
-| `file_id` | `str` | Unique id assigned at `put` (UUID vs prefixed id is open decision in `ARCHITECTURE.md` Section 16) |
+| `file_id` | `str` | Unique id assigned at `put` (UUID vs prefixed id is open decision in `ARCHITECTURE.md` Section 14) |
 | `name` | `str` | Name inside its directory. The full path is computed from the parent chain |
 | `owner` | `str` | Username from the authenticated principal |
 | `size_bytes` | `int` | Declared size; verified against the sum of block sizes at `commit` |
@@ -198,7 +198,7 @@ Responsibilities:
 | `files_by_path` | `dict[str, FileMetadata]` | `get`, `stat`, `rm` without walking the tree |
 | `blocks_by_id` | `dict[str, BlockMetadata]` | `block-received` and block reports |
 
-Cache rules: updated in the same call that writes the database, **after** the commit succeeds; `files_by_path` entries must be rewritten for the whole subtree on `move` and removed on `remove`; on a leadership change the cache is dropped and reloaded with `load_snapshot()`. Until issue 06 connects lease takeover, this reload is an explicit store operation rather than automatic failover.
+Cache rules: updated in the same call that writes the database, **after** the commit succeeds; `files_by_path` entries must be rewritten for the whole subtree on `move` and removed on `remove`; on a leadership change the cache is dropped and reloaded with `load_snapshot()`. A NameNode does this reload when it takes over the lease.
 
 `MetadataStore` does **not** hold the DataNode registry. That was in the first version of `models.py` and moves to `ClusterState` (Section 6).
 
@@ -270,7 +270,7 @@ Note what goes to the client: block locations use `public_addr`; the pipeline in
 
 | # | Original | Now | Reason |
 |---|---|---|---|
-| 1 | Spanish | English | Team decision: all documents in English |
+| 1 | Written in another language | English | All documents are in English |
 | 2 | `FileMetadata` had `file_id`, `path`, `size_bytes`, `blocks` | Adds `name`, `owner`, `block_size`, `replication`, `status`, `checksum`, `created_at`, `modified_at`, `expires_at`; drops stored `path` | Needed by the upload protocol (`PENDING`/`COMMITTED`/`ABORTED`, TTL), ACLs and cheap `mv` |
 | 3 | `DirectoryMetadata` had `path`, `children: list`, `files: list` | `name`, `children: dict`, `files: dict`, timestamps | O(1) lookup, name uniqueness by construction, cheap `mv` |
 | 4 | `BlockMetadata.replicas: list[str]` | Moved to `ClusterState.replicas` (set of node_ids); allocation tracked separately in `pipelines` | Replica locations are soft state; confirmed copies ≠ allocated pipeline |
@@ -279,7 +279,7 @@ Note what goes to the client: block locations use `public_addr`; the pipeline in
 | 7 | `@dataclass` and indexes listed as "future recommendations" | Mandatory (Sections 2 and 4.4) | Avoids shared-mutable-default bugs; indexes are required for block reports |
 | 8 | In-memory only | `MetadataStore` interface with PostgreSQL as the real implementation; in-memory fake for tests | High availability is part of the design from the start (`ARCHITECTURE.md` Section 5.2) |
 
-Open points that still affect these models are tracked in `ARCHITECTURE.md` Section 16 (namespace per user vs ACL sharing, `file_id` format).
+Open points that still affect these models are tracked in `ARCHITECTURE.md` Section 14 (namespace per user vs ACL sharing, `file_id` format).
 
 ---
 
@@ -288,10 +288,10 @@ Open points that still affect these models are tracked in `ARCHITECTURE.md` Sect
 Authentication data is a separate hard-state boundary, implemented by
 `AuthStore` alongside (not inside) `MetadataStore`. This keeps credentials,
 API keys, groups, ACLs and audit events out of the namespace persistence
-interface, while allowing issue 03 to provide a PostgreSQL implementation
+interface, while allowing a PostgreSQL implementation
 without coupling those records to block and inode operations. The current
 `InMemoryAuthStore` is for tests and development only; production persistence
-is deferred to issue 03.
+is in `PostgresAuthStore`.
 
 | Model | Stored fields | Purpose |
 |---|---|---|

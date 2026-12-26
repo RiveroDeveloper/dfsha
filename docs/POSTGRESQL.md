@@ -12,7 +12,7 @@ The database stores hard state only. DataNode liveness, replica locations,
 pipelines and pending commands remain in the NameNode's in-memory
 `ClusterState`. The database's local streaming standby is for database recovery,
 not read scaling. NameNode lease failover and degraded read-only behavior are
-implemented in issue 06; client endpoint discovery remains a client concern.
+implemented in the NameNode core; client endpoint discovery remains a client concern.
 
 ## Run the PostgreSQL integration tests
 

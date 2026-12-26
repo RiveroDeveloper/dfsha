@@ -1,16 +1,15 @@
 # DFSha — API Contract (v0.10)
 
-> **Heads-up for the Client owner (v0.8):** paths on the wire are **global**. A user's home is `/users/<username>`, so the library must prefix relative paths with it and strip it when displaying. The server never rewrites paths. See Section 1.
+> **Note for clients (v0.8):** paths on the wire are **global**. A user's home is `/users/<username>`, so the library must prefix relative paths with it and strip it when displaying. The server never rewrites paths. See Section 1.
 
-> **Heads-up for the Client owner (v0.7):** `/v1/auth/login` no longer always returns a token. For a user with 2FA enabled it returns `{ "mfa_required": true, "challenge": ... }` and the token comes from `/v1/auth/login/2fa`. Branch on `mfa_required`. See Section 4.1.1.
+> **Note for clients (v0.7):** `/v1/auth/login` no longer always returns a token. For a user with 2FA enabled it returns `{ "mfa_required": true, "challenge": ... }` and the token comes from `/v1/auth/login/2fa`. Branch on `mfa_required`. See Section 4.1.1.
 
-> **Team rule:** this document is the source of truth for how the components talk to each other.
-> Any change is made through a Pull Request, and the other two teammates are notified before it is merged.
+> This document is the source of truth for how the components talk to each other.
+> Any change is made through a Pull Request.
 > If a running implementation disagrees with this document, **this document wins** until the change is agreed.
-> Design rationale, consistency model, HA, security design, test plan and rubric coverage live in [`ARCHITECTURE.md`](ARCHITECTURE.md).
+> Design rationale, consistency model, HA, security design and test plan live in [`ARCHITECTURE.md`](ARCHITECTURE.md).
 
 **Components:** `Client` (CLI + Python library), `NameNode` (ControlNode, metadata), `DataNode` (block storage).
-**Owners:** NameNode → _[name]_ · Client → _[name]_ · DataNodes → _[name]_
 
 ---
 
@@ -23,7 +22,7 @@ DFSha is a **block-based DFS, HDFS-style** (Option 1: client/server, with the se
 | **RF1** File system management (`ls`, `cd`, `mkdir`, `rmdir`, `rm`, …) | Section 4.3 · `cd` is client-side state validated with `stat` |
 | **RF2** File transfer (`send()` / `receive()`) | Sections 5 and 6 · Library: `put_file`, `get_file` |
 | **RF3** File access (`open`, `close`, `read`, `write`, `lock`) | Sections 4.4 (`lock`), 5.4, 10 (`open`/`close`/`read`/`seek`; `write` is block-level via `write_block` + `put`, because files are WORM) |
-| **Professor's requirement:** _"APIs for basic read/write operations on files (blocks) from the client"_ | **Block level:** gRPC `WriteBlock` / `ReadBlock` (Section 6) + `read_block` / `write_block` (Section 10). **File level:** Sections 5 and 10. |
+| Basic read/write operations on files and blocks from the client | **Block level:** gRPC `WriteBlock` / `ReadBlock` (Section 6) + `read_block` / `write_block` (Section 10). **File level:** Sections 5 and 10. |
 | Partitioning: files across nodes, each file across several nodes | Blocks of one file are placed on different DataNodes (Section 7, placement rules) |
 | High availability / replication / consistency | Pipeline replication, quorum `commit`, re-replication (Sections 5, 6, 7); NameNode HA with lease and fencing (Section 9) |
 | Security: encryption in transit and at rest, access control by user/group, API keys, node-to-node security | Section 2, 4.1, 4.2 |
@@ -60,7 +59,7 @@ Clients only ever receive `public_addr` values (called `addr` in the NameNode re
 
 | Parameter | Default | Notes |
 |---|---|---|
-| `BLOCK_SIZE` | 64 MiB | Same default as HDFS in the course material. **Demo/test profile: 1 MiB** so small files produce many blocks. All sizes in this document are **binary** (MiB, GiB) |
+| `BLOCK_SIZE` | 64 MiB | Same default as HDFS. **Demo/test profile: 1 MiB** so small files produce many blocks. All sizes in this document are **binary** (MiB, GiB) |
 | `BLOCK_CHUNK_SIZE` | 1 MiB | Size of each streamed chunk on the gRPC block channel (a DataNode rejects chunks above 2 MiB) |
 | `REPLICATION_FACTOR` | 3 | Target replicas per block |
 | `MIN_REPLICAS_COMMIT` | 2 | Write quorum: minimum confirmed replicas per block to allow `commit` |
@@ -89,7 +88,7 @@ Clients only ever receive `public_addr` values (called `addr` in the NameNode re
 ### Versioning policy
 
 - Backward-compatible changes (new optional fields, new endpoints) stay in `/v1`.
-- Breaking changes (renamed/removed fields, changed semantics) require `/v2` or an explicit team decision recorded in the change log.
+- Breaking changes (renamed/removed fields, changed semantics) require `/v2` or an explicit decision recorded in the change log.
 - Every change to this file bumps the version at the top and adds a line to the change log.
 
 ---
@@ -131,7 +130,7 @@ The shared secret lives only in environment variables of NameNodes and DataNodes
 - The NameNode keeps an **audit log** (timestamp, user, operation, path, result, `X-Request-Id`) of every authentication and FS operation.
 - Roles: `user` (default) and `admin` (needed for Section 8). The first admin is bootstrapped from the `ADMIN_USER` / `ADMIN_PASSWORD` environment variables on first start.
 - **TOTP 2FA** on interactive login and **mutual TLS** between nodes are required, not optional (Sections 2 and 4.1.1). Rate limiting applies to `login` and to 2FA code attempts.
-- Optional hardening (stretch goals): per-node key rotation instead of one cluster secret, client-side encryption.
+- Optional hardening (optional): per-node key rotation instead of one cluster secret, client-side encryption.
 
 ### 2.3 Encryption
 
@@ -720,7 +719,7 @@ with c.open("/projects/report.pdf", "rb", lock="shared") as f:         # lock is
 lk = c.lock("/projects/report.pdf", mode="exclusive", ttl_s=60)        # explicit lock/unlock
 c.unlock(lk)
 
-# Block level (what the professor asks for explicitly)
+# Block level 
 blocks = c.get_block_map("/projects/report.pdf")      # GET /v1/files/get
 data   = c.read_block(blocks[0])                      # gRPC ReadBlock, tries replicas in order
 alloc  = c.begin_upload("/projects/new.bin", size=8_388_608)           # POST /v1/files/put
@@ -748,14 +747,14 @@ c.commit_upload(alloc)                                # POST /v1/files/{id}/comm
 
 | # | Decision | Choice | Why |
 |---|---|---|---|
-| 1 | WORM? | **Yes** | Same model as HDFS in the course material; makes consistency simple and provable |
+| 1 | WORM? | **Yes** | Same model as HDFS; makes consistency simple and provable |
 | 2 | Encryption at rest | **DataNode-side AES-256-GCM** + TLS in transit (client-side as optional extension) | Satisfies the requirement with the least coordination; ACL sharing between users keeps working |
 | 3 | RF3 depth | **Read-only `open`/`close`/`read`/`seek` + explicit `lock`/`unlock` + upload reservation**; `write` = `begin_upload`/`write_block`/`commit` | Covers every RF3 verb without breaking WORM |
 | 4 | Defaults | `BLOCK_SIZE` 64 MB (demo profile 1 MB), factor 3, quorum 2, timeouts as in Section 1 | Matches HDFS defaults; demo profile makes distribution visible |
 | 5 | Metadata store | **PostgreSQL**, shared by the NameNodes | ACID transactions, simple HA story |
 | 6 | Token secret distribution | Environment variable / secret on NameNodes and DataNodes only | Simplest; rotation by redeploy |
 | 7 | HA mechanism | **Lease row in PostgreSQL + `term` fencing** | Real failover to demonstrate, far less code than a custom consensus protocol |
-| 8 | Access control | **Users + groups + ACLs + API keys + TOTP 2FA** | The statement names the whole range, "from user/password, ACL, etc, up to 2FA, API Keys, etc". Both ends are implemented, not just one |
+| 8 | Access control | **Users + groups + ACLs + API keys + TOTP 2FA** | Covers the whole range, from user and password to 2FA and API keys |
 | 9 | Node-to-node identity | **Mutual TLS** with per-node certificates from a cluster CA, in addition to the cluster secret | Answers "security between data and control nodes" with cryptographic per-node identity instead of one shared header value |
 | 9 | Protocols | **gRPC** for Client ↔ DataNode and DataNode ↔ DataNode (blocks); **REST** for Client ↔ NameNode and DataNode → NameNode | Streaming and pipelined replication where the data volume is; REST where simplicity, `curl` and `/docs` matter. The block service messages (`.proto`) are owned by the DataNode owner |
 
@@ -764,8 +763,8 @@ c.commit_upload(alloc)                                # POST /v1/files/{id}/comm
 | # | Topic | Options |
 |---|---|---|
 | A | Self-signed CA vs public certificates for the demo | Self-signed (fast) / Let's Encrypt (needs domains) |
-| B | PostgreSQL replica for HA of the database | Stretch goal / state as a limitation |
-| C | Client-side encryption (`--encrypt`) | Stretch goal |
+| B | PostgreSQL replica for HA of the database | Optional / state as a limitation |
+| C | Client-side encryption (`--encrypt`) | Optional |
 | D | Exact `.proto` message definitions of `BlockService` | DataNode owner proposes them in a PR; they must follow Section 6 |
 
 ---

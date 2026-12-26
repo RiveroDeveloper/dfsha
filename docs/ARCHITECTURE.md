@@ -1,10 +1,10 @@
 # DFSha — Architecture and Design Decisions (v0.6)
 
-Companion of [`API.md`](API.md) (the contract, v0.8). This document explains **why** the system is built this way, how it meets each requirement, how it will be tested and demonstrated, and which rubric criteria each part supports.
+Companion of [`API.md`](API.md) (the contract, v0.8). This document explains **why** the system is built this way, how it meets each requirement, and how it is tested.
 
-Since v0.3 it also **unifies the NameNode design with the code already written**: Section 4 (NameNode internals), Section 5 (metadata model and state), Section 6 (algorithms) and Appendix A (what the current code already matches and what must change). The code-level reference for the data model is [`NAMENODE_MODELS.md`](NAMENODE_MODELS.md); the data plane implementation notes are in [`GRPC_BLOCK_SERVICE.md`](GRPC_BLOCK_SERVICE.md).
+The code-level reference for the data model is [`NAMENODE_MODELS.md`](NAMENODE_MODELS.md); the data plane implementation notes are in [`GRPC_BLOCK_SERVICE.md`](GRPC_BLOCK_SERVICE.md).
 
-**v0.6** re-reads the project statement line by line against the design and folds in what testing the data plane revealed. Eight decisions moved, all recorded with their evidence in Section 16: the metadata store is replicated, the leader degrades to read-only instead of stepping down, node-to-node identity is mutual TLS, TOTP 2FA is required, the cluster needs more DataNodes than the replication factor, blocks are allocated in batches, a write pipeline skips a dead hop, and ranged block reads are a requirement.
+**v0.6** reviews the requirements line by line against the design and folds in what testing the data plane revealed. Eight decisions moved, all recorded with their evidence in Section 14: the metadata store is replicated, the leader degrades to read-only instead of stepping down, node-to-node identity is mutual TLS, TOTP 2FA is required, the cluster needs more DataNodes than the replication factor, blocks are allocated in batches, a write pipeline skips a dead hop, and ranged block reads are a requirement.
 
 ---
 
@@ -21,7 +21,7 @@ Since v0.3 it also **unifies the NameNode design with the code already written**
 
 **Assigned option: Option 1 — Client/Server** with the server implemented by composition and distribution (NameNodes + DataNodes + metadata database) inside a private network, exposing open APIs to clients (REST for metadata, gRPC for blocks). Architecture type: **Master–Workers** (HDFS-like).
 
-**Functional requirements covered:** RF1 (file system management), RF2 (transfer: `put`/`get`), RF3 (access: `open`/`close`/`read`/`lock`, and block-level read/write APIs), plus the professor's "basic read/write APIs on files (blocks) from the client".
+**Functional requirements covered:** RF1 (file system management), RF2 (transfer: `put`/`get`), RF3 (access: `open`/`close`/`read`/`lock`, and block-level read/write APIs).
 
 **Non-functional requirements:** scalability, high availability, consistency, partitioning, performance (concurrency), security (communications, storage, access control, node-to-node), transparency.
 
@@ -70,9 +70,9 @@ High availability is part of the design from the start: two NameNodes (one leade
 
 The NameNode serves **REST only**; gRPC exists only on the DataNodes (block service).
 
-**Why REST for metadata and control.** Allowed by the statement, FastAPI generates the OpenAPI documentation, and every interface is testable with `curl`. Those messages are small and infrequent, so REST's overhead does not matter and its debuggability does.
+**Why REST for metadata and control.** FastAPI generates the OpenAPI documentation, and every interface is testable with `curl`. Those messages are small and infrequent, so REST's overhead does not matter and its debuggability does.
 
-**Why gRPC for blocks.** That channel carries the large transfers. gRPC (HTTP/2 + Protocol Buffers) streams a block in chunks, so a DataNode can forward data to the next node of the pipeline while it is still receiving it, instead of waiting for the whole block. It also multiplexes several transfers over one connection and gives a strict, generated contract (`.proto`). The statement lists gRPC as an accepted option. Trade-offs: it is harder to debug than `curl` (`grpcurl` with server reflection is used instead), the build needs a stub-generation step, and the project has two stacks (REST and gRPC) to integrate.
+**Why gRPC for blocks.** That channel carries the large transfers. gRPC (HTTP/2 + Protocol Buffers) streams a block in chunks, so a DataNode can forward data to the next node of the pipeline while it is still receiving it, instead of waiting for the whole block. It also multiplexes several transfers over one connection and gives a strict, generated contract (`.proto`). Trade-offs: it is harder to debug than `curl` (`grpcurl` with server reflection is used instead), the build needs a stub-generation step, and the project has two stacks (REST and gRPC) to integrate.
 
 **Why "DataNodes call the NameNode".** Same pattern as HDFS: the NameNode never needs to reach a DataNode, so it works behind NAT/firewalls and keeps the NameNode simple.
 
@@ -214,12 +214,11 @@ Consequence: PostgreSQL is touched only by metadata operations (`mkdir`, `put`, 
 
 ### 5.2 High availability from the start
 
-This section describes the target HA architecture. Issue 03 supplies durable
-PostgreSQL stores, snapshot reload and an optional write-fencing hook; it does
-not implement the lease election, database reconnection or automatic
-primary/standby promotion. Those service-level behaviors belong to issue 06.
+This section describes the HA architecture. The PostgreSQL store supplies
+durable metadata, snapshot reload and write fencing; the NameNode runs the lease
+election on top of it. Promotion of the database standby is manual.
 
-There is no interim single-NameNode version: from the first integration there are **two NameNodes sharing one replicated PostgreSQL cluster**, with leader election by lease. High availability and replication/consistency weigh 30% of the grade, and retrofitting persistence and failover into a core written for memory would mean rewriting it.
+There is no interim single-NameNode version: from the first integration there are **two NameNodes sharing one replicated PostgreSQL cluster**, with leader election by lease. Retrofitting persistence and failover into a core written for memory would mean rewriting it.
 
 The core talks to the hard state only through the `MetadataStore` interface. The real implementation is backed by PostgreSQL; an in-memory implementation exists **only for unit tests** (fake time, no database). The in-memory dictionaries (`files_by_id`, `files_by_path`, `blocks_by_id`) are the **leader's cache** over the database.
 
@@ -232,14 +231,14 @@ The core talks to the hard state only through the `MetadataStore` interface. The
 
 #### The metadata store is replicated too
 
-Two NameNodes in front of a single database would just move the single point of failure one layer down, and the statement asks for a service that is "highly redundant to avoid service outages or loss of files". So the metadata store is replicated as well, with the same code against two deployment profiles:
+Two NameNodes in front of a single database would just move the single point of failure one layer down, and the service must be "highly redundant to avoid service outages or loss of files". So the metadata store is replicated as well, with the same code against two deployment profiles:
 
 | Profile | Topology | Failover |
 |---|---|---|
 | Local / demo (`docker-compose`) | PostgreSQL **primary + one streaming replica** in hot standby (readable) | Manual promotion with `pg_promote()`, demonstrated in test T20 |
-| Cloud (AWS Academy) | **Amazon RDS Multi-AZ** | Managed by AWS; the endpoint does not change, so the NameNodes need no code change |
+| Cloud (AWS) | **Amazon RDS Multi-AZ** | Managed by AWS; the endpoint does not change, so the NameNodes need no code change |
 
-PostgreSQL rather than MySQL: the schema in Section 5.5 is written for it, `psycopg` is the pinned driver, and the lease row relies on a conditional atomic `UPDATE` where its `ON CONFLICT` and `FOR UPDATE` semantics are the clearest. If RDS turns out to be unavailable in the AWS Academy sandbox, the fallback is the same primary + replica pair on two EC2 instances.
+PostgreSQL rather than MySQL: the schema in Section 5.5 is written for it, `psycopg` is the pinned driver, and the lease row relies on a conditional atomic `UPDATE` where its `ON CONFLICT` and `FOR UPDATE` semantics are the clearest. If RDS turns out to be unavailable in the AWS account, the fallback is the same primary + replica pair on two EC2 instances.
 
 Only the primary is ever written. The replica exists for failover, not for load balancing, because reads are already served from the leader's in-memory cache.
 
@@ -346,7 +345,7 @@ The code-level reference (Python types, defaults, invariants) is in [`NAMENODE_M
 
 | Field | Description |
 |---|---|
-| `file_id` | Unique id assigned at `put` (format: see open question in Section 16) |
+| `file_id` | Unique id assigned at `put` (format: see open question in Section 14) |
 | `name`, parent | Name inside its directory; the full path is **computed**, not stored (see below) |
 | `owner` | Owning user (comes from the authenticated user) |
 | `size_bytes`, `block_size`, `replication` | Size and the parameters used for this file |
@@ -388,8 +387,7 @@ retain their canonical UUID value. Primary keys and unique constraints provide
 the corresponding lookup indexes; the migration adds dedicated indexes for
 ACL subject, audit timestamp and other non-unique lookups. Every timestamp
 column is `TIMESTAMPTZ`, interpreted as UTC. The migration includes the leader
-singleton row for the later HA work, but issue 03 does not elect or promote a
-leader automatically. See [`POSTGRESQL.md`](POSTGRESQL.md) for database setup,
+singleton row that the lease election uses. See [`POSTGRESQL.md`](POSTGRESQL.md) for database setup,
 opt-in integration tests and the manual replication acceptance procedure.
 
 ---
@@ -405,7 +403,7 @@ opt-in integration tests and the manual replication acceptance procedure.
 3. Order each pipeline with the node that has the most free space first (it receives from the client).
 4. Add the block size to each chosen node's `reserved_bytes`.
 
-> **The cluster needs more nodes than the replication factor.** The statement asks for two separate properties: files spread across nodes, **and** each file spread across nodes. With exactly `REPLICATION_FACTOR` nodes the placement algorithm has no freedom — every block must use every node — so each DataNode ends up holding a full copy of every file and partitioning becomes indistinguishable from mirroring. Measured on a three-node cluster: a 5 MB file in six blocks produced six identical block files on all three nodes.
+> **The cluster needs more nodes than the replication factor.** There are two separate properties: files spread across nodes, **and** each file spread across nodes. With exactly `REPLICATION_FACTOR` nodes the placement algorithm has no freedom — every block must use every node — so each DataNode ends up holding a full copy of every file and partitioning becomes indistinguishable from mirroring. Measured on a three-node cluster: a 5 MB file in six blocks produced six identical block files on all three nodes.
 >
 > Worse, **re-replication becomes impossible**: repairing a block needs a live node that does not already hold it, and with three nodes and factor 3 no such node can exist, so `under_replicated_blocks` would never return to 0 and scenarios T4 and T13 could not run.
 >
@@ -508,13 +506,13 @@ This is what makes a DataNode failure during a write survivable rather than mere
 | Tampering / corruption | Checksums + GCM tag |
 | Accountability | Audit log of authentication and FS operations with request ids |
 | Network exposure | Security groups: the database reachable only from the NameNodes; NameNode REST port and DataNode gRPC port exposed to clients; no other ports |
-| Stretch goals | Per-node key rotation, login rate limiting, client-side encryption |
+| Optionals | Per-node key rotation, login rate limiting, client-side encryption |
 
-**Why mutual TLS is a requirement and not a stretch goal.** The statement asks explicitly for security "between data and control nodes". One shared secret in a header answers that weakly: anyone who reads it once can impersonate a DataNode for as long as it is not rotated. Mutual TLS makes the identity cryptographic and per node, and the cost is configuration rather than code, because the channels already need TLS certificates: going from TLS to mTLS is adding a client certificate and a verification mode. The cluster CA and the per-node certificates are generated by a script and never committed.
+**Why mutual TLS is a requirement and not an extra.** Security is needed between data and control nodes. One shared secret in a header answers that weakly: anyone who reads it once can impersonate a DataNode for as long as it is not rotated. Mutual TLS makes the identity cryptographic and per node, and the cost is configuration rather than code, because the channels already need TLS certificates: going from TLS to mTLS is adding a client certificate and a verification mode. The cluster CA and the per-node certificates are generated by a script and never committed.
 
 ### 9.1 Two-factor authentication (TOTP)
 
-The statement names the upper end of the access-control range explicitly: "from the most basic aspects such as user/password, ACL, etc, **up to 2FA, API Keys**, etc". Both of those are implemented, so the range is covered end to end rather than at one extreme.
+Access control goes from user and password and ACLs up to 2FA and API keys.
 
 **Mechanism.** Time-based one-time passwords, RFC 6238: 6 digits, 30-second step, SHA-1 HMAC (the algorithm the authenticator apps implement), verified with a ±1 step window to absorb clock skew. Any standard authenticator works (Google Authenticator, Aegis, 1Password); `pyotp` is the implementation on our side.
 
@@ -528,7 +526,7 @@ The statement names the upper end of the access-control range explicitly: "from 
 - The last accepted time step is recorded per user, so a code cannot be replayed inside its own window.
 - Failed code attempts are rate limited, because a 6-digit code is only brute-force resistant if attempts are bounded.
 - The issued JWT records how it was obtained (`amr: ["pwd", "otp"]`), so the audit log distinguishes single-factor from two-factor sessions.
-- **API keys deliberately bypass 2FA.** They are a separate non-interactive credential for scripts and the DataNode tooling: a second factor that a script has to store next to the first factor adds no security. This is why both mechanisms exist, and it is the reason the statement lists them side by side.
+- **API keys deliberately bypass 2FA.** They are a separate non-interactive credential for scripts and the DataNode tooling: a second factor that a script has to store next to the first factor adds no security. This is why both mechanisms exist.
 - `disable` requires the current password **and** a valid code, so a hijacked session cannot turn the second factor off.
 
 **Schema additions** to Section 5.5: `users` gains `totp_secret` (encrypted, nullable), `totp_enabled`, and `totp_last_step`; a new `recovery_codes` table holds `user_id, code_hash, used_at`.
@@ -539,9 +537,9 @@ The statement names the upper end of the access-control range explicitly: "from 
 
 ## 10. Execution environment
 
-- Every node runs **natively or in Docker**; each exposes an API (statement requirement).
+- Every node runs **natively or in Docker**; each exposes an API.
 - **Local cluster:** `docker-compose.yml` with `postgres-primary`, `postgres-replica`, `namenode1`, `namenode2`, **`datanode1..5`** and a `client` container. Demo profile: `BLOCK_SIZE=1MB`. A single NameNode can run against the same database while the second one is not ready yet.
-- **Cloud (AWS Academy / GCP academic), suggested topology:**
+- **Cloud (AWS / GCP), suggested topology:**
 
 | VM | Runs | Ports |
 |---|---|---|
@@ -606,13 +604,13 @@ DFS/
 | Time to restore replication after killing a DataNode | Seconds | Availability/recovery |
 | Time to failover after killing the leader | Seconds and failed requests | HA |
 
-Keep raw numbers and a simple chart for the report.
+Keep the raw numbers and a simple chart.
 
 ---
 
-## 12. Test plan (also the demo script)
+## 12. Test plan
 
-| # | Scenario | Expected result | Rubric criterion |
+| # | Scenario | Expected result | Quality |
 |---|---|---|---|
 | T1 | `put` a 100 MB random file then `get` it; compare SHA-256 | Identical | Replication & consistency |
 | T2 | Inspect block placement with `/v1/admin/blocks/{id}` on a **5-node** cluster | Blocks of one file spread over different node sets, 3 replicas each, and **no single node holding the whole file** — partitioning and replication shown as separate properties | Design, scalability |
@@ -641,60 +639,7 @@ Keep raw numbers and a simple chart for the report.
 
 ---
 
-## 13. Demo video plan (10–15 min)
-
-| Minutes | Content |
-|---|---|
-| 0:00–1:30 | Problem, option 1, architecture diagram, components and protocols |
-| 1:30–4:30 | CLI tour: login, `mkdir`, `put`, `ls`, `get`, checksum comparison; show block distribution and replicas (T1, T2) |
-| 4:30–7:00 | DataNode failure: read still works, re-replication restored (T3, T4) |
-| 7:00–8:30 | NameNode failover (T5, T16) |
-| 8:30–10:30 | Security: 2FA enrolment and two-step login (T21), users/groups/ACL, API key as the non-interactive path, block tokens, encryption at rest, TLS and mutual TLS rejecting an unsigned node (T9–T12, T22) |
-| 10:30–12:30 | Concurrency and consistency: T7, T8, T14; integrity T6 |
-| 12:30–14:00 | Scalability: add a DataNode (T13) and the performance chart (T15); show the cluster running on the AWS VMs, not only locally |
-| 14:00–15:00 | Limitations, future work, repository tour |
-
-Tips: rehearse once, keep a pre-recorded backup of the slowest steps, use the demo profile (1 MB blocks) so a small file visibly produces many blocks, and show `/v1/admin/stats` on screen during failures.
-
----
-
-## 14. Rubric coverage checklist
-
-| Criterion (weight) | Where it is addressed | Evidence to show |
-|---|---|---|
-| **1. Service definition and architectural design (15%)** | Sections 1, 2, 3, 4, 5 and 10 of this file; `API.md` Section 0 | Requirement mapping table, architecture and component diagrams, flows, model and schema |
-| **2. Communications specifications (15%)** | `API.md` (all sections), Section 2 here | Documented interfaces for client↔NN, client↔DN, DN↔DN, NN↔DN, NN↔NN; OpenAPI at `/docs` (REST) and the `.proto` (gRPC block service); error model with HTTP and gRPC status mapping; examples |
-| **3. Scalability design (15%)** | Sections 6, 8 and 11 here; `API.md` Sections 5.1 and 7 (placement, pagination) | T2, T13, T15, T24, charts. All three dimensions the statement names: **users** (no per-request work proportional to users; tokens validated locally by DataNodes), **number of files** (indexed hard state, paginated `ls`), **file size** (batched allocation, Section 6.3, so nothing grows with the file). Honest bottleneck analysis of the leader |
-| **4. High availability (15%)** | Section 7 (failure table), Sections 3, 4 and 5.2 here; `API.md` Sections 7 and 9 | T3, T4, T5, T16, T17, T20, T23 live. Redundant at **every** layer: 3 block replicas, 2 NameNodes with lease and fencing, replicated metadata store, and degraded read-only mode instead of an outage |
-| **5. Replication and data consistency (15%)** | Sections 6 and 7 here; `API.md` Sections 5.2, 5.4 and 6 | T1, T6, T7, T8, T18, T23. Pipeline replication surviving a dead hop, write quorum on **confirmed** replicas, atomic commit, re-replication back to target |
-| **6. Security (15%)** | Section 9 and 9.1 here; `API.md` Sections 2, 4.1, 4.1.1 and 4.2 | T9–T12, T21, T22, audit log, code review of token validation. Covers the full range the statement names: user/password → ACL per user **and** group → API keys → **TOTP 2FA**, plus encryption in transit (TLS) and at rest (AES-256-GCM), and node-to-node identity by **mutual TLS** |
-| **7. Video and final report (10%)** | Sections 12 and 13 here | Video plan; report built from this file + test results; reproducible repository (`README`, `docker-compose`, `.env.example`) **and a live deployment on AWS Academy**, since the statement requires the project to run over the Internet on IaaS |
-
-**Requirements of the statement that are not rubric rows but feed criterion 1**
-
-| Requirement (statement wording) | Where |
-|---|---|
-| "Files distributed across several nodes, and each file distributed across several nodes" — two separate properties | Section 6.2 and its node-count floor; evidence in T2 |
-| "Concurrency in access to files **and to data within a file**" | Parallel block transfers (client), ranged reads (Section 6 of `API.md`), locks; evidence in T24 |
-| "Transparency … never static" | Dynamic location transparency: the client never names a node and resolves everything at runtime (`API.md` Section 10). Section 16, open question A records why a FUSE mount is optional rather than required |
-| "Each node must expose an API" | NameNode: REST + OpenAPI at `/docs`. DataNode: gRPC `BlockService` with server reflection in development |
-| "The service runs inside a real or virtual private network" (Option 1) | Section 10 topology and the security groups in Section 9 |
-| "The project must run over the Internet" on AWS Academy / GCP IaaS | Section 10 cloud topology; deployment is a deliverable in its own right |
-
-### Final report outline (from the deliverables list)
-
-1. Objective and short theoretical framework (GFS, HDFS, block vs object storage)
-2. Service description and problem
-3. Architecture and diagrams (Sections 2 and 3 and Section 4 here)
-4. Protocol and API specification (`API.md`)
-5. Partitioning and distribution algorithms (Section 5 and Section 6)
-6. Execution environment (Docker, topology)
-7. Tests and result analysis (Sections 11 and 12)
-8. Limitations and future work
-
----
-
-## 15. Known limitations (state them openly)
+## 13. Known limitations
 
 - If **both** database nodes are lost, metadata writes stop: the service degrades to read-only rather than going down (Section 5.2), but it cannot accept changes. The replica and RDS Multi-AZ reduce this to a correlated-failure scenario; they do not eliminate it.
 - The leader NameNode is the only writer of metadata (bottleneck at very large scale).
@@ -702,50 +647,50 @@ Tips: rehearse once, keep a pre-recorded backup of the slowest steps, use the de
 - WORM only: no in-place partial updates. `write` at file level is expressed as a new version (decision 3 in Section 11 of `API.md`).
 - 2FA protects interactive login only; it is not re-checked per request, and API keys are exempt by design (Section 9.1).
 - The cluster needs **more DataNodes than the replication factor** to partition and to repair at all (Section 6.2). With exactly three nodes and factor 3 the system still works, but it mirrors instead of partitioning and cannot re-replicate.
-- Client-side encryption is a stretch goal.
-- Full POSIX access transparency (a FUSE mount) is not provided: the client exposes dynamic location transparency through a CLI and a library, which the statement allows, but existing programs cannot open DFSha paths directly. A read-only mount is the natural extension (Section 16, open question A).
+- Client-side encryption is optional.
+- Full POSIX access transparency (a FUSE mount) is not provided: the client exposes dynamic location transparency through a CLI and a library, but existing programs cannot open DFSha paths directly. A read-only mount is the natural extension (Section 14, open question A).
 - The block channel uses gRPC: it cannot be called from a browser or with plain `curl`, and debugging it needs `grpcurl` (with server reflection enabled in development).
 - gRPC needs HTTP/2 end to end: any load balancer or proxy placed in front of the DataNodes must support it.
 
 ---
 
-## 16. Decisions and open questions
+## 14. Decisions and open questions
 
 ### Closed in v0.3
 
 | # | Decision | Choice | Why |
 |---|---|---|---|
 | 1 | State split | **Hard state** persisted (PostgreSQL); **soft state** (DataNode liveness, replica locations, pending commands) only in the leader's memory, rebuilt from heartbeats and block reports | Same model as HDFS; keeps the database off the hot path |
-| 2 | High availability from the start | Two NameNodes, PostgreSQL and the lease from the first integration; the `MetadataStore` interface stays so unit tests can use an in-memory fake | HA and replication/consistency weigh 30% of the grade; retrofitting them would mean rewriting the core |
+| 2 | High availability from the start | Two NameNodes, PostgreSQL and the lease from the first integration; the `MetadataStore` interface stays so unit tests can use an in-memory fake | Retrofitting them would mean rewriting the core |
 | 3 | In-memory indexes | `files_by_id`, `files_by_path`, `blocks_by_id` stay as the leader's cache | O(1) lookups; already in the current code |
 | 4 | File status | `PENDING`, `COMMITTED`, `ABORTED` | `ABORTED` makes `abort` and the expiry of uploads idempotent and visible to the garbage collector |
 | 5 | Allocation vs confirmation | Pipeline is a plan; `replicas` holds only confirmed copies | The write quorum can only be checked against confirmations |
 | 6 | Tree representation | `name` + parent reference; path computed | `mv` is O(1) |
 
-### Closed in v0.6, after re-reading the deliverable statement against the design
+### Closed in v0.6, after reviewing the requirements against the design
 
-This round came from checking the project statement line by line and from running the integrated data plane against a real cluster. Each entry says what changed and what evidence drove it.
+This round came from checking the requirements line by line and from running the integrated data plane against a real cluster. Each entry says what changed and what evidence drove it.
 
 | # | Decision | Choice | Why |
 |---|---|---|---|
-| 7 | Metadata store redundancy | **Replicated, not a single instance.** Primary + streaming hot standby locally, RDS Multi-AZ in the cloud. Was a stretch goal | Two NameNodes in front of one database only move the single point of failure one layer down, and the statement demands a service "highly redundant to avoid outages or loss of files". Availability is 15% |
+| 7 | Metadata store redundancy | **Replicated, not a single instance.** Primary + streaming hot standby locally, RDS Multi-AZ in the cloud. Was optional | Two NameNodes in front of one database only move the single point of failure one layer down, and the service must be highly redundant to avoid outages or loss of files |
 | 8 | Leader behaviour when the database is unreachable | **Keep leadership, degrade to read-only.** Reads from the cache, writes `503`, `degraded: true` | Stepping down would leave nobody serving, because no standby can acquire the lease either; a database outage would become a total outage. Also resolved a contradiction between Sections 5.2 and 7 |
-| 9 | Node-to-node identity | **Mutual TLS** with per-node certificates from a cluster CA, keeping the cluster secret as a second check. Was a stretch goal | The statement asks for security "between data and control nodes"; one shared header value is impersonable by anyone who reads it once. Cost is configuration, since the channels already need TLS |
-| 10 | Two-factor authentication | **TOTP 2FA required** on interactive login, with API keys exempt as the non-interactive path (Section 9.1). Was a stretch goal, then briefly scoped out, then reinstated | The statement names the top of the range explicitly, "up to 2FA, API Keys": listing both means both, and we had only built one |
+| 9 | Node-to-node identity | **Mutual TLS** with per-node certificates from a cluster CA, keeping the cluster secret as a second check. Was optional | Security is needed between data and control nodes; one shared header value is impersonable by anyone who reads it once. Cost is configuration, since the channels already need TLS |
+| 10 | Two-factor authentication | **TOTP 2FA required** on interactive login, with API keys exempt as the non-interactive path (Section 9.1). Was optional, then briefly scoped out, then reinstated | Interactive logins and scripts need different protection, so both mechanisms exist |
 | 11 | Cluster size floor | **At least 5 DataNodes**, i.e. more than `REPLICATION_FACTOR`. Was "optionally a fourth node" | Measured on 3 nodes: every block lands on every node, so partitioning is indistinguishable from mirroring, and re-replication is impossible because repair needs a node that does not hold the block. T4 and T13 could not pass |
-| 12 | Block allocation | **Batched during the upload** instead of the whole file at `put` (Section 6.3) | The `put` response, the token lifetimes, the staleness of placement decisions and the reserved capacity all grew with file size. `MAX_FILE_SIZE_BYTES` was the symptom of the design, and file size is a scalability dimension the statement names |
+| 12 | Block allocation | **Batched during the upload** instead of the whole file at `put` (Section 6.3) | The `put` response, the token lifetimes, the staleness of placement decisions and the reserved capacity all grew with file size. `MAX_FILE_SIZE_BYTES` was the symptom of the design, and file size is a scalability dimension |
 | 13 | Dead hop in a write pipeline | **Skip it and forward to the next live node** (Section 6.5) | Measured: with the middle node of a 3-node chain down, three replicas became one, below the write quorum, forcing a full re-upload. Section 7 already promised the pipeline would continue |
-| 14 | Ranged block reads | **Required**, not an optimization | The statement asks for concurrency on "data within a file"; random access depends on `offset`/`length`, and serving a few KB by loading a 64 MB block does not scale |
+| 14 | Ranged block reads | **Required**, not an optimization | Concurrency is needed on data within a file; random access depends on `offset`/`length`, and serving a few KB by loading a 64 MB block does not scale |
 
-### Open (need a team decision)
+### Open
 
 One is left, with a recommendation attached so it can be answered with a yes.
 
 | # | Topic | Options / notes |
 |---|---|---|
-| A | **FUSE mount for full access transparency** | The statement describes block-based DFS as integrating with the OS file manager, which would mean `cat` and `vim` working on DFSha paths. It also allows relaxing to "dynamic mechanisms", which is what the CLI and library already give, so this is a differentiator rather than a gap. On WORM storage a faithful mount can only offer **reads plus sequential write on close**; anything that seeks and writes must return `EROFS`. Needs libfuse on Linux (WinFsp on Windows), and it is a thin adapter once the client library and ranged reads exist — so it is the last optional step, not a dependency of anything |
+| A | **FUSE mount for full access transparency** | Integrating with the OS file manager would mean `cat` and `vim` working on DFSha paths. The CLI and library already give dynamic location transparency, so this is a differentiator rather than a gap. On WORM storage a faithful mount can only offer **reads plus sequential write on close**; anything that seeks and writes must return `EROFS`. Needs libfuse on Linux (WinFsp on Windows), and it is a thin adapter once the client library and ranged reads exist — so it is the last optional step, not a dependency of anything |
 | B | Self-signed CA vs public certificates for the demo | Self-signed is now the default assumption, since the cluster CA is needed anyway for mutual TLS (decision 9). Open only for the **client-facing** endpoints: self-signed (fast) / Let's Encrypt (needs domains) |
-| C | Client-side encryption (`--encrypt`) | Stretch goal |
+| C | Client-side encryption (`--encrypt`) | Optional |
 
 ### Closed in v0.7 (defaults and layout that were blocking code)
 
@@ -753,76 +698,9 @@ These were conflicts between the contract and the first draft of the code. They 
 
 | # | Decision | Choice | Why |
 |---|---|---|---|
-| 15 | `file_id` format | **UUID4 in canonical form**, as `API.md` Section 1 already said. The code's `file_` + 12 hex is dropped | The contract wins by team rule. UUIDs need no central coordination, PostgreSQL has a native `uuid` type with index support, and 12 hex characters is a birthday-collision risk once there are millions of files. `block_id` stays opaque (`blk_<short>_<index>`), which no component may parse |
-| 16 | Default `BLOCK_SIZE` | **64 MiB**, with the demo profile at **1 MiB**, read from the environment. The code's 4 MB is dropped | 64 MB matches HDFS and the course material, and the contract already said it. The demo profile is what makes a small file produce many blocks so partitioning is visible on screen |
+| 15 | `file_id` format | **UUID4 in canonical form**, as `API.md` Section 1 already said. The code's `file_` + 12 hex is dropped | The contract wins. UUIDs need no central coordination, PostgreSQL has a native `uuid` type with index support, and 12 hex characters is a birthday-collision risk once there are millions of files. `block_id` stays opaque (`blk_<short>_<index>`), which no component may parse |
+| 16 | Default `BLOCK_SIZE` | **64 MiB**, with the demo profile at **1 MiB**, read from the environment. The code's 4 MB is dropped | 64 MB matches HDFS, and the contract already said it. The demo profile is what makes a small file produce many blocks so partitioning is visible on screen |
 | 17 | Size units | **Binary throughout** (MiB, GiB), because `BLOCK_CHUNK_SIZE` was already specified in MiB while `BLOCK_SIZE` said MB | Mixing the two invites off-by-4% bugs in placement arithmetic and in the reserved-bytes accounting |
 | 18 | `UPLOAD_TTL_S` | **3600 s**, as the contract said. The code's 300 s is dropped | The TTL only bounds how long an abandoned reservation squats a path, and the garbage collector makes that safe. 300 s would abort honest uploads of a few GB on a slow link. With batched allocation (decision 12) it is refreshed per batch anyway |
 | 19 | Heartbeat or block report from an unknown node | **`409 NODE_NOT_REGISTERED`**, which the DataNode treats as "register again, then resend a full block report" | The case happens on every leader failover and on a NameNode restart, so it is a normal path, not an error path. Silently accepting it would let a node that the leader knows nothing about believe it is participating |
 | 20 | Namespace layout | **One global tree; each user's home is `/users/<username>`.** The client library maps the home to `/` for display and prefixes relative paths on the way out; the server never rewrites paths | `API.md` promised each user their own root and also sharing by ACL, and those conflict: with genuinely separate trees a shared path cannot be *addressed*, since an ACL granting bruno access to ana's directory needs a name bruno can type. One tree also keeps `mv` possible across a share, lets an `admin` see everything, and keeps the server free of per-request path rewriting. "Each user sees their own root" survives as a client-side presentation detail |
-
----
-
-## Appendix A. Reconciliation with the current NameNode code
-
-What `models.py` and `namenode.py` already match, and what must change. "Adopted" means the idea or structure is kept as is.
-
-### A.1 Adopted from the current code
-
-| Element | Where it lives in this document |
-|---|---|
-| `FileStatus` (`PENDING`, `COMMITTED`, `ABORTED`), invisible until commit | Sections 3, 4.3 and 5.4 |
-| `FileMetadata` with `owner`, `created_at`, `expires_at` | Section 5.4 |
-| `DataNodeInfo` with `is_alive`, `last_heartbeat`, derived `free_bytes`, `address` as `host:port` for gRPC | Section 5.4 (now with `internal_addr` and `public_addr`) |
-| Indexes `files_by_id`, `files_by_path`, `blocks_by_id` | Sections 5.2 and 5.4 |
-| Tasks `monitor_datanodes`, `monitor_replication`, `garbage_collector`, `api_server` | Section 4.2 |
-| `ceil` block count with minimum of 1 | Section 6.1 |
-| Placement by free space | Section 6.2 (now weighted and per block) |
-| Heartbeat returns the node's pending commands | Section 4.3 |
-| Class diagram of the metadata model | Section 5.3 (extended) |
-
-### A.2 Changes required in the code
-
-| # | Where | Current behavior | Target |
-|---|---|---|---|
-| 1 | `prepare_file_upload` | `replicas` is filled with the pipeline at allocation time | Keep a separate `pipeline` (plan); `replicas` only from `block-received` / block reports (Section 6.4) |
-| 2 | `monitor_datanodes`, `record_heartbeat`, `DataNodeInfo` | Loop time (`monotonic`) compared with `time.time()` defaults, so a node that registers and never sends a heartbeat is never marked dead | One monotonic clock for liveness (Section 4.4) |
-| 3 | `monitor_replication` | Iterates all blocks, including those of `PENDING` files | Only blocks of `COMMITTED` files (Section 4.2) |
-| 4 | `prepare_file_upload` | One pipeline reused for every block | Pipeline chosen per block, weighted by free space (Section 6.2) |
-| 5 | `prepare_file_upload` | A `PENDING` upload on the same path is silently overwritten; no `overwrite` option | `UPLOAD_IN_PROGRESS`, `ALREADY_EXISTS`, and `overwrite` semantics (Section 4.3) |
-| 6 | `prepare_file_upload` | No check on the number of live DataNodes | `NOT_ENOUGH_DATANODES` (Section 4.3) |
-| 7 | `prepare_file_upload` | `expires_at` is never set | `expires_at = now + UPLOAD_TTL_S` (Section 4.3) |
-| 8 | `commit_file_upload` | No quorum, size or checksum verification; not idempotent; does not link the file into the directory | Rules in Section 4.3 |
-| 9 | `record_heartbeat` | Ignores `free_bytes` / `used_bytes`; returns only replication commands; no `term` | Update free space; return `{ term, commands }` including deletes (Section 4.3) |
-| 10 | `register_datanode` | One `address`; replaces the whole entry | `internal_addr` + `public_addr`; keep known replica locations |
-| 11 | `models.py` | Every node stores its full `path`; `parent` ↔ `children` cycle | `name` + parent, children and files indexed by name (Section 5.4) |
-| 12 | `models.py` | `FileMetadata` lacks `block_size`, `replication`, `checksum`, `modified_at`; `DirectoryMetadata` lacks timestamps | Add them (Section 5.4) |
-| 13 | `namenode.py` | `api_server` comment says "HTTP/gRPC" | The NameNode serves REST only (Section 2) |
-| 14 | `namenode.py` | Defaults as constants (4 MB block, 300 s upload TTL) and default owner `"default_user"` (vs `"system"` in `models.py`) | Read from environment variables with the contract defaults; owner from the authenticated user (open questions C and D) |
-| 15 | `file_id` | `file_` + 12 hex | Open question B |
-| 16 | Concurrency | Core methods are synchronous and will run in a thread pool once FastAPI serves them | Rules in Section 4.4 |
-| 17 | `models.py` | `MetadataStore` also holds the DataNode registry (`datanodes`) | Move DataNodes, pending commands and in-flight replications to a separate soft-state holder (`ClusterState`); `MetadataStore` keeps only hard state (see `NAMENODE_MODELS.md`) |
-
-### A.3 Status of the A.2 changes
-
-All seventeen are resolved in `server/nodes/namenode/` and covered by unit tests with a fake clock. Where the resolution is not the one A.2 originally proposed, it is noted:
-
-| # | Status |
-|---|---|
-| 1, 4 | Done. `pipelines` is the plan, `replicas` only holds confirmations, and the pipeline is chosen per block |
-| 2 | Done. Liveness uses the monotonic clock only; a test pins that a node which registers and never beats is declared dead |
-| 3 | Done. Replication scans `COMMITTED` files only (test plan T19) |
-| 5, 6, 7 | Done. `UPLOAD_IN_PROGRESS`, `ALREADY_EXISTS`, `overwrite` semantics, `NOT_ENOUGH_DATANODES`, and a real `expires_at` |
-| 8 | Done. Commit enforces the quorum against confirmed replicas on live nodes with matching checksums, is idempotent, and swaps versions in one step on overwrite |
-| 9 | Done. A heartbeat records real free space and returns the pending commands. The `term` is exposed as an attribute, ready for the REST layer to return it |
-| 10 | Done. Registration keeps known replica locations |
-| 11, 12 | Done. `name` + parent, children and files by name, and the missing fields |
-| 13 | Done. The NameNode serves REST only |
-| 14 | Done. Defaults come from `server/common/config.py` and the environment; the default owner is gone, the owner is always explicit |
-| 15 | Done. `file_id` is UUID4 (decision 15) |
-| 16 | Done. Every public method is synchronous and runs to completion, so it is atomic on the event loop |
-| 17 | Done. `MetadataStore` is an interface that holds hard state only; `ClusterState` holds the rest |
-| Reservation release | **Differs from the proposal.** Space is released at the event that ends the reservation rather than when a heartbeat "covers" it. See `NAMENODE_MODELS.md` Section 6.2 |
-
-### A.4 Not implemented yet
-
-The REST layer (FastAPI), the PostgreSQL implementation of `MetadataStore`, the leader lease with `term` fencing and the second NameNode, authentication (passwords, JWT, API keys, TOTP 2FA), ACLs, groups and locks, `mv`, batched block allocation (Section 6.3), the audit log, and the admin endpoints. The core already exposes what the admin endpoints need (`stats()`).

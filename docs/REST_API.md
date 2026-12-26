@@ -1,184 +1,120 @@
-# Plan de Implementación: NameNode REST API (FastAPI) & Modelo de Seguridad
+# NameNode REST API and security model
 
-Este documento describe la arquitectura, el diseño técnico y el plan de implementación para la capa REST del NameNode (`server/nodes/namenode/api/`), así como el flujo integral de autenticación, control de accesos (ACL/RBAC) y la autorización de operaciones en el plano de datos mediante Block Tokens.
+This document describes the REST layer of the NameNode
+(`server/nodes/namenode/api/`), the authentication and access control flow, and
+how block tokens authorise operations on the data plane. The full contract is in
+[API.md](API.md).
 
----
+## 1. Separation of responsibilities
 
-## 1. Arquitectura General y Separación de Responsabilidades
+- **The core.** `Namenode`, in `server/nodes/namenode/core.py`, holds the inode
+  tree, weighted block placement, garbage collection, replication and permission
+  checks. Its operations do not depend on HTTP or FastAPI.
+- **The API layer** is a thin adapter: it receives the HTTP request, extracts the
+  user from the token, calls the matching `Namenode` method, turns any
+  `DfshaError` into the error format of `API.md`, and returns JSON.
 
-El NameNode separa estrictamente la lógica del sistema de archivos de la interfaz web:
+The API serves two very different kinds of client.
 
-- **La Regla de Oro**: La clase `Namenode` en `server/nodes/namenode/core.py` es código puro de Python. Contiene el árbol de inodos, el algoritmo de ubicación ponderada de bloques, recolección de basura, replicación y verificación de permisos. **No sabe nada de HTTP ni de FastAPI.**
-- **La Capa FastAPI (`server/nodes/namenode/api/`)**: Es un **adaptador delgado (thin adapter)**. 
-  - Recibe el request HTTP.
-  - Extrae el usuario/token (`Authorization: Bearer ...`).
-  - Llama al método correspondiente de `Namenode`.
-  - Si hay un error (`DfshaError`), lo formatea en el estándar RFC 7807 (`API.md`).
-  - Devuelve la respuesta en JSON.
+### People, applications and the CLI
 
-### Clientes de esta API
+1. **Authentication (`/v1/auth/*`)**: `/register`, `/login` and `/apikeys`.
+2. **Files and upload plan (`/v1/files/*`)**
+   - `POST /v1/files/put`: the client asks to upload a file of a given size. The
+     NameNode works out how many blocks it needs and answers with an upload plan:
+     which DataNodes to send them to, and the HMAC tokens to write them.
+   - `POST /v1/files/commit`: once the blocks are on the DataNodes, the client
+     reports their hashes and the file becomes visible.
+   - `GET /v1/files/get`: tells which DataNodes hold each block.
+3. **Directory tree (`/v1/fs/*`)**: `ls`, `mkdir`, `rm`, `stat`, `mv`, `acl` and
+   file locks.
 
-La API REST atiende a **dos tipos de clientes muy diferentes**:
+### DataNodes (the internal control loop)
 
-#### A. Los Clientes Humanos / Aplicaciones / CLI (El Sistema de Archivos)
-1. **Autenticación (`/v1/auth/*`)**:
-   - `/login`, `/register`, `/apikeys`. Devuelve el JWT de sesión.
-2. **Archivos y Plan de Subida (`/v1/files/*`)**:
-   - `POST /v1/files/put`: El cliente dice *"quiero subir un archivo de 200MB"*. El NameNode calcula cuántos bloques se necesitan (ej. 4 bloques de 64MB) y responde con un **UploadPlan**: a qué DataNodes enviarlos y los tokens HMAC (`x-block-token`) para poder escribir.
-   - `POST /v1/files/commit`: Cuando el cliente termina de subir los bloques a los DataNodes por gRPC, le avisa al NameNode: *"listo, ya subí todo con estos hashes, regístralo"*.
-   - `GET /v1/files/get`: Para descargar. El NameNode responde qué DataNodes tienen cada bloque.
-3. **Árbol de Directorios (`/v1/fs/*`)**:
-   - `ls`, `mkdir`, `rm`, `stat`, `mv`, control de permisos `acl` y bloqueos de archivo (`locks`).
+- `POST /v1/nodes/register`: a DataNode starts and announces its address and
+  capacity.
+- `POST /v1/nodes/heartbeat`: it is still alive and has this much space. The
+  answer carries orders, such as deleting or replicating a block.
+- `POST /v1/nodes/block-report`: the full list of blocks on its disk.
+- `POST /v1/nodes/block-received`: a block was received and stored.
+- `POST /v1/nodes/block-corrupt`: a local copy was damaged.
 
-#### B. Los DataNodes (El Control Loop Interno)
-1. **Nodos (`/v1/nodes/*`)**:
-   - `POST /v1/nodes/register`: Cuando un DataNode arranca, se registra: *"Hola, soy el DataNode 1, mi IP gRPC es X, y tengo 500GB libres"*.
-   - `POST /v1/nodes/heartbeat`: Cada 3 segundos: *"Sigo vivo, tengo X espacio"*. El NameNode le responde con órdenes (ej. *"elimina el bloque B123"*, o *"replica el bloque B456 al DataNode 3"*).
-   - `POST /v1/nodes/block-report`: Cada 30 segundos: *"Tengo esta lista completa de bloques en disco"*.
-   - `POST /v1/nodes/block-received`: *"Acabo de recibir y guardar con éxito el bloque B123"*.
+### Administration and monitoring
 
-#### C. Administración y Monitoreo (`/v1/admin/*`, `/v1/ha/*`, `/health`)
-- Métricas del cluster (espacio usado, réplicas sanas vs degradadas, uptime, estado de líder).
+`/v1/admin/*`, `/v1/ha/*` and `/health` give the state of the cluster, its
+capacity and which NameNode leads.
 
----
-
-## 2. Estructura de Módulos (`server/nodes/namenode/api/`)
+## 2. Module structure
 
 ```text
 server/nodes/namenode/api/
-├── __init__.py
-├── app.py          # Factoría create_app(), middlewares (X-Request-Id), exception handlers centralizados
-├── deps.py         # Inyección de dependencias (extracción de usuario vía JWT/API Key, instancia de Namenode)
-├── schemas.py      # Modelos Pydantic para Requests y Responses según API.md
+├── app.py          # create_app(), middleware (X-Request-Id), exception handlers
+├── deps.py         # current user from the JWT or API key, Namenode instance
+├── schemas.py      # Pydantic models of requests and responses
 └── routes/
-    ├── __init__.py
-    ├── auth.py     # /v1/auth/* (register, login, apikeys)
-    ├── fs.py       # /v1/fs/* (ls, stat, mkdir, rmdir, rm, mv, acl, locks)
-    ├── files.py    # /v1/files/* (put, commit, abort, get, tokens)
-    ├── nodes.py    # /v1/nodes/* (register, heartbeat, block-report, block-received, block-corrupt)
-    ├── admin.py    # /v1/admin/* y /health
-    └── ha.py       # /v1/ha/status
+    ├── auth.py     # /v1/auth/*
+    ├── fs.py       # /v1/fs/*
+    ├── files.py    # /v1/files/*
+    ├── groups.py   # /v1/groups/*
+    ├── nodes.py    # /v1/nodes/*
+    ├── admin.py    # /v1/admin/* and /health
+    └── ha.py       # /v1/ha/*
 ```
 
----
+## 3. Authentication and security flow
 
-## 3. Flujo Completo de Autenticación y Seguridad
+There are two complementary levels:
 
-El sistema maneja **dos niveles de seguridad complementarios**:
-1. **Seguridad a nivel de Usuario / NameNode (Control Plane)**: Para saber quién eres y a qué carpetas o archivos tienes permiso. Se maneja con **JWT o API Keys**.
-2. **Seguridad a nivel de DataNode / Bloques (Data Plane)**: Para que nadie pueda leer o escribir bloques sueltos directamente en los DataNodes sin autorización previa del NameNode. Se maneja con **Block Tokens (HMAC)**.
+1. **Users and the NameNode (control plane).** Who you are and which paths you may
+   use, with a **JWT or an API key**.
+2. **Blocks and the DataNodes (data plane).** Nobody can read or write blocks on a
+   DataNode without the NameNode's authorisation, with **block tokens (HMAC)**.
 
-### Paso 1: Registro e Inicio de Sesión (Obtención de Identidad)
+### Step 1: register and log in
 
-1. **El usuario se registra**:
-   - Endpoint: `POST /v1/auth/register` con cuerpo `{"username": "ana", "password": "mi-password-seguro"}`.
-   - El NameNode hashea la contraseña usando **Argon2id** (nunca se guarda en texto plano), crea el usuario con rol `"user"` en el `auth_store`, y le crea automáticamente su directorio personal `/users/ana/` donde ella es la dueña (`owner`).
-   - Retorna: `201 Created`.
+1. `POST /v1/auth/register` with
+   `{"username": "ana", "password": "a-strong-password"}`. The NameNode hashes the
+   password with **Argon2id**, never stores it in plain text, and creates
+   `/users/ana` with `ana` as its owner.
+2. `POST /v1/auth/login` with the same body. If the password matches, it returns a
+   signed JWT with the subject, the role and an expiry time. Scripts can use an API
+   key from `POST /v1/auth/apikeys` instead.
 
-2. **El usuario inicia sesión**:
-   - Endpoint: `POST /v1/auth/login` con `{"username": "ana", "password": "mi-password-seguro"}`.
-   - El NameNode verifica el hash en Argon2. Si coincide, emite un **JWT firmado** con una clave secreta (`JWT_SECRET`) que contiene:
-     - El sujeto (`sub: "ana"`).
-     - Su rol (`role: "user"`).
-     - Tiempo de expiración (ej. 1 hora).
-   - Retorna: `{"access_token": "eyJhbGciOi...", "token_type": "bearer", "expires_in": 3600}`.
-   *(Nota: si el usuario prefiere automatizaciones o scripts, puede usar `POST /v1/auth/apikeys` para obtener un `X-API-Key` permanente en lugar del JWT).*
+### Step 2: work on the file system
 
-### Paso 2: Ejecución de Operaciones en el Filesystem (Validación de Permisos)
+Every request carries `Authorization: Bearer <token>`.
 
-Cada vez que "ana" quiera hacer algo en el sistema de archivos:
-- Ella envía su header HTTP: `Authorization: Bearer eyJhbGciOi...`
+1. A FastAPI dependency in `deps.py` checks the signature and expiry of the token
+   and sets the current user before the endpoint runs.
+2. The NameNode checks the permissions of the path:
+   - `POST /v1/fs/mkdir` on `/users/ana/projects` works, because `ana` owns
+     `/users/ana`.
+   - The same call on `/users/carlos/secret` is refused with `403`, unless an ACL
+     gives `ana` access or `ana` is an administrator.
 
-1. **Intercepción en FastAPI (`deps.py`)**:
-   - Antes de que el código del endpoint se ejecute, una dependencia de FastAPI intercepta la petición.
-   - Valida la firma criptográfica y la expiración del JWT.
-   - Extrae el usuario (`ana`) y lo coloca en el contexto actual (`current_principal.set(user)`).
+### Step 3: upload a file
 
-2. **Llamada al Endpoint y Verificación ACL**:
-   - Ejemplo 1: `POST /v1/fs/mkdir` con `{"path": "/users/ana/proyectos"}`.
-     - Como la ruta padre `/users/ana/` tiene como `owner` a "ana", el NameNode permite la creación y responde `201 Created`.
-   - Ejemplo 2: `POST /v1/fs/mkdir` con `{"path": "/users/carlos/secreto"}`.
-     - El NameNode consulta los metadatos de `/users/carlos/`. El dueño es "carlos".
-     - El NameNode verifica si "ana" está en alguna ACL de permisos compartidos para esa carpeta. Como no lo está (y "ana" no es admin), el NameNode lanza de inmediato un error `403 Forbidden` (`PERMISSION_DENIED`).
+1. `ana` calls `POST /v1/files/put` with
+   `{"path": "/users/ana/video.mp4", "size": 134217728}` (two blocks of 64 MiB).
+   The NameNode checks the write permission, chooses a pipeline of DataNodes for
+   each block and signs a **block token** for it with HMAC-SHA256. The token names
+   the user, the block, the operation and when it expires.
+2. The client opens a gRPC connection to the first DataNode of each pipeline and
+   calls `WriteBlock` with the token in the `x-block-token` metadata. The DataNode
+   validates it before accepting any byte, and answers `UNAUTHENTICATED` if it is
+   invalid or expired.
+3. The client calls `POST /v1/files/commit` with the SHA-256 of the blocks. The
+   NameNode checks them against the confirmed replicas and publishes the file.
 
-### Paso 3: Subida de Archivos y el Salto a los DataNodes (Block Tokens)
+### Step 4: download a file
 
-Aquí es donde se conectan el mundo REST y el mundo gRPC:
+1. `GET /v1/files/get?path=/users/ana/video.mp4`, with the JWT in the header.
+2. The NameNode checks the read permission and returns the list of blocks, the live
+   DataNodes that hold each one, and a read token for each block.
+3. The client calls `ReadBlock` on any of those DataNodes, which validates the
+   token and streams the bytes.
 
-1. **Ana solicita subir un archivo**:
-   - Endpoint: `POST /v1/files/put` con:
-     `{"path": "/users/ana/video.mp4", "size": 134217728}` (128 MB = 2 bloques de 64 MB).
-   - El NameNode verifica que "ana" tenga permiso de escritura en esa carpeta.
-   - Si tiene permiso, el NameNode calcula la ubicación:
-     - Bloque 1 (`blk_001`): lo asigna al pipeline `[DataNode-1, DataNode-2]`.
-     - Bloque 2 (`blk_002`): lo asigna al pipeline `[DataNode-3, DataNode-4]`.
-   - **La clave de seguridad aquí**: Para cada bloque, el NameNode firma criptográficamente un **Block Token** (usando HMAC-SHA256 con una clave secreta compartida entre NameNode y DataNodes).
-     - El token dice: *"Se autoriza a 'ana' a ESCRIBIR el bloque 'blk_001' de máximo 64MB durante los próximos 15 minutos"*.
-   - El NameNode responde a Ana con el **UploadPlan**, que contiene los DataNodes asignados y su respectivo `token` para cada bloque.
+## 4. Tests
 
-2. **Ana envía los datos a los DataNodes (por gRPC)**:
-   - Ana abre una conexión gRPC directa hacia el DataNode-1 llamando a `WriteBlock`.
-   - En los metadatos de la llamada gRPC, envía: `x-block-token: <el token que le dio el NameNode>`.
-   - El interceptor gRPC del DataNode-1 valida la firma HMAC del token antes de aceptar cualquier byte. Si el token es inválido o expiró, rechaza la conexión con `UNAUTHENTICATED`.
-   - De esta forma, **ningún usuario puede inyectar datos o alterar bloques en los DataNodes sin haber pasado primero por el NameNode**.
-
-3. **Confirmación en el NameNode**:
-   - Una vez que los DataNodes guardan los bloques, Ana vuelve a la API REST del NameNode:
-   - Endpoint: `POST /v1/files/commit` con los hashes SHA-256 de los bloques.
-   - El NameNode valida los datos y registra el archivo definitivamente en el sistema de archivos.
-
-### Paso 4: Descarga de Archivos
-
-El flujo de lectura es el espejo de la subida:
-1. Ana pide leer: `GET /v1/files/get?path=/users/ana/video.mp4` (con su JWT en el header).
-2. El NameNode verifica que Ana tenga permiso de lectura (`r`) en ese archivo.
-3. El NameNode responde con la lista de bloques, qué DataNodes tienen réplicas vivas de cada bloque, y un **Block Token de LECTURA** para cada uno.
-4. Ana se conecta por gRPC a cualquier DataNode de la lista llamando a `ReadBlock` con su token de lectura.
-5. El DataNode valida el token de lectura y le transmite los bytes.
-
----
-
-## 4. Fases de Implementación del Issue 02
-
-### Fase 1: Base de la API, Errores y Dependencias (`app.py`, `deps.py`, `schemas.py`)
-- **Middleware `X-Request-Id`**: Capturar o autogenerar `uuid4()` y propagarlo en cabeceras de respuesta y logs.
-- **Handler Global de Excepciones**: Capturar `DfshaError` y devolver automáticamente `JSONResponse(status_code=e.http_status, content=e.to_body())` (RFC 7807).
-- **Inyección de Dependencias (`deps.py`)**: `get_namenode()` y `get_current_principal()` (Bearer JWT o `X-API-Key`).
-- **Modelos Pydantic (`schemas.py`)**: Request/Response DTOs según `docs/API.md`.
-
-### Fase 2: Rutas de Nodos y Archivos (`routes/nodes.py`, `routes/files.py`)
-- **Rutas de DataNodes (`routes/nodes.py`)**:
-  - `POST /v1/nodes/register` -> `Namenode.register_datanode()`
-  - `POST /v1/nodes/heartbeat` -> `Namenode.record_heartbeat()`
-  - `POST /v1/nodes/block-report` -> `Namenode.process_block_report()`
-  - `POST /v1/nodes/block-received` -> `Namenode.record_block_received()`
-  - `POST /v1/nodes/block-corrupt` -> `Namenode.record_block_corrupt()`
-- **Rutas de Archivos (`routes/files.py`)**:
-  - `POST /v1/files/put` -> `Namenode.prepare_file_upload()`
-  - `POST /v1/files/commit` -> `Namenode.commit_file_upload()`
-  - `POST /v1/files/abort` -> `Namenode.abort_file_upload()`
-  - `GET /v1/files/get` -> `Namenode.get_file_blocks()`
-  - `POST /v1/files/tokens` -> renovación de tokens de bloque.
-
-### Fase 3: Filesystem, Permisos y Locks (`routes/fs.py`, `routes/auth.py`)
-- **Rutas de Autenticación (`routes/auth.py`)**:
-  - `POST /v1/auth/register`, `POST /v1/auth/login`, `POST /v1/auth/apikeys`.
-- **Rutas del Filesystem (`routes/fs.py`)**:
-  - `GET /v1/fs/ls` (con paginación `limit`/`cursor`), `GET /v1/fs/stat`.
-  - `POST /v1/fs/mkdir`, `DELETE /v1/fs/rmdir`, `DELETE /v1/fs/rm`.
-  - `POST /v1/fs/mv`.
-  - `GET /v1/fs/acl`, `PUT /v1/fs/acl`.
-  - `POST /v1/fs/lock`, `POST /v1/fs/lock/{id}/renew`, `DELETE /v1/fs/lock/{id}`.
-
-### Fase 4: Admin, HA Status e Integración Uvicorn (`routes/admin.py`, `routes/ha.py`)
-- `GET /health` -> estado del nodo.
-- `GET /v1/admin/stats` -> métricas y capacidad del cluster.
-- `GET /v1/ha/status` -> estado de liderazgo (inicialmente líder fijo hasta Issue 06).
-- **Arranque asíncrono**: En `server/nodes/namenode/core.py`, reemplazar el placeholder `await asyncio.Event().wait()` en `Namenode.api_server` para lanzar Uvicorn compartiendo el event loop con los monitores en background.
-
----
-
-## 5. Estrategia de Pruebas
-- Pruebas unitarias y de integración de la API usando `httpx.AsyncClient` o `starlette.testclient.TestClient` en `server/nodes/namenode/tests/test_api_*.py`.
-- Cobertura completa de respuestas exitosas (200, 201, 204) y errores esperados (400, 401, 403, 404, 409, 423).
-- Ejecución aislada con reloj simulado y almacenamiento en memoria, sin requerir infraestructura externa para CI.
+The API is tested with an in-memory store and a simulated clock in
+`server/nodes/namenode/tests/`, with no external infrastructure.
