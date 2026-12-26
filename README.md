@@ -101,14 +101,18 @@ DataNodes are not exposed to your computer.
 
 ## How it works
 
-```mermaid
-flowchart LR
-    C[Client] -- "where do the blocks go?" --> NN1[NameNode in charge]
-    NN1 -. shared metadata and lease .- NN2[NameNode in reserve]
-    C -- "block 1" --> D1[DataNode 1]
-    D1 -- copy --> D2[DataNode 2]
-    D2 -- copy --> D3[DataNode 3]
-    D1 & D2 & D3 -- "heartbeats and block reports" --> NN1
+```text
+              1. where do the blocks go?
+  ┌────────┐ ───────────────────────────► ┌───────────┐  lease   ┌───────────┐
+  │ Client │                              │ NameNode  │ ◄──────► │ NameNode  │
+  └────────┘ ◄─────────────────────────── │ in charge │          │ in reserve│
+      │        2. these three machines    └───────────┘          └───────────┘
+      │                                         ▲
+      │ 3. the block                            │ heartbeats and block reports
+      ▼                                         │
+  ┌────────────┐   copy   ┌────────────┐   copy   ┌────────────┐
+  │ DataNode 1 │ ───────► │ DataNode 2 │ ───────► │ DataNode 3 │
+  └────────────┘          └────────────┘          └────────────┘
 ```
 
 **Saving a file.** The client asks the NameNode where to put the file. The
