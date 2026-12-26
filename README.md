@@ -102,17 +102,16 @@ DataNodes are not exposed to your computer.
 ## How it works
 
 ```text
-              1. where do the blocks go?
-  ┌────────┐ ───────────────────────────► ┌───────────┐  lease   ┌───────────┐
-  │ Client │                              │ NameNode  │ ◄──────► │ NameNode  │
-  └────────┘ ◄─────────────────────────── │ in charge │          │ in reserve│
-      │        2. these three machines    └───────────┘          └───────────┘
-      │                                         ▲
-      │ 3. the block                            │ heartbeats and block reports
-      ▼                                         │
-  ┌────────────┐   copy   ┌────────────┐   copy   ┌────────────┐
-  │ DataNode 1 │ ───────► │ DataNode 2 │ ───────► │ DataNode 3 │
-  └────────────┘          └────────────┘          └────────────┘
+┌────────┐ 1. where to? ┌───────────┐ lease ┌────────────┐
+│        │ ───────────► │ NameNode  │ ◄───► │ NameNode   │
+│ Client │ ◄─────────── │ in charge │       │ in reserve │
+└────────┘ 2. these 3   └───────────┘       └────────────┘
+    │                         ▲
+    │ 3. the block            │ heartbeats and reports
+    ▼                         │
+┌────────────┐ copy ┌────────────┐ copy ┌────────────┐
+│ DataNode 1 │ ───► │ DataNode 2 │ ───► │ DataNode 3 │
+└────────────┘      └────────────┘      └────────────┘
 ```
 
 **Saving a file.** The client asks the NameNode where to put the file. The
