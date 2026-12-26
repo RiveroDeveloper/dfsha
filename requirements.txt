@@ -24,6 +24,9 @@ grpcio==1.84.0
 grpcio-tools==1.84.0
 protobuf==7.36.2
 
+# --- Terminal interface (python -m tui) ---
+textual==8.2.8
+
 # --- Development and testing ---
 pytest==9.1.1
 pytest-asyncio==1.4.0
