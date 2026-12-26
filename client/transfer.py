@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import grpc
 
 from proto import block_service_pb2 as pb2
 from proto import block_service_pb2_grpc as pb2_grpc
+
+#: Called after each chunk with (operation, block_id, addr, bytes_done, bytes_total).
+ChunkCallback = Callable[[str, str, str, int, int], None]
 
 
 class GrpcBlockTransport:
@@ -20,6 +23,7 @@ class GrpcBlockTransport:
         client_key: str | bytes | None = None,
         chunk_size: int = 1024 * 1024,
         timeout: float = 60,
+        on_chunk: ChunkCallback | None = None,
     ) -> None:
         if chunk_size <= 0:
             raise ValueError("chunk_size must be positive")
@@ -30,6 +34,13 @@ class GrpcBlockTransport:
         self.client_key = self._read_certificate(client_key)
         self.chunk_size = chunk_size
         self.timeout = timeout
+        self.on_chunk = on_chunk
+
+    def _progress(
+        self, operation: str, block_id: str, addr: str, done: int, total: int
+    ) -> None:
+        if self.on_chunk is not None:
+            self.on_chunk(operation, block_id, addr, done, total)
 
     @staticmethod
     def _read_certificate(value: str | bytes | None) -> bytes | None:
@@ -70,6 +81,8 @@ class GrpcBlockTransport:
                 yield pb2.WriteBlockRequest(
                     chunk=data[offset : offset + self.chunk_size]
                 )
+                done = min(offset + self.chunk_size, len(data))
+                self._progress("write", block_id, addr, done, len(data))
 
         with self._channel(addr) as channel:
             stub = pb2_grpc.BlockServiceStub(channel)
@@ -101,6 +114,7 @@ class GrpcBlockTransport:
             )
             header = None
             chunks: list[bytes] = []
+            received = 0
             for response in responses:
                 if response.HasField("header"):
                     if header is not None:
@@ -108,6 +122,8 @@ class GrpcBlockTransport:
                     header = response.header
                 elif response.HasField("chunk"):
                     chunks.append(response.chunk)
+                    received += len(response.chunk)
+                    self._progress("read", block_id, addr, received, length)
             if header is None:
                 raise OSError("DataNode response is missing the ReadBlock header")
             payload = b"".join(chunks)
