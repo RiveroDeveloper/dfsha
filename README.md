@@ -1,13 +1,111 @@
 # DFSha
 
-> [!IMPORTANT]
-> **Informe técnico:** [DFSha_Informe_Tecnico_v1.0.pdf](DFSha_Informe_Tecnico_v1.0.pdf).
+Si guardas un archivo en una sola máquina y esa máquina falla, lo pierdes.
+**DFSha reparte cada archivo entre varias máquinas para que eso no pase:** lo
+corta en bloques, guarda tres copias de cada bloque en máquinas distintas y,
+cuando una se apaga, las demás vuelven a crear las copias que faltan sin que
+nadie intervenga.
 
-DFSha es un sistema de archivos distribuido por bloques. Incluye servicios
-NameNode para metadatos, DataNodes para almacenar bloques y un cliente Python
-con biblioteca y CLI interactivo. Consulta también la
-[arquitectura](docs/ARCHITECTURE.md), el [contrato de API](docs/API.md) y la
-[guía de despliegue](docs/issues/09-docker-compose-and-cloud-deploy.md).
+![Un archivo subiendo: sus bloques viajan hacia las máquinas](docs/terminal-mapa.png)
+
+## Pruébalo en un minuto
+
+Solo necesitas Git y Python 3.12 o posterior; ni Docker ni base de datos. La
+primera vez, en PowerShell:
+
+```powershell
+git clone https://github.com/RiveroDeveloper/dfsha.git
+cd dfsha
+python -m venv .venv
+.venv\Scripts\python -m pip install -r requirements.txt
+```
+
+Y para abrirlo, siempre:
+
+```powershell
+.venv\Scripts\python -m tui
+```
+
+En Linux o macOS es igual, con `.venv/bin/python`. La ventana debe medir al
+menos 90 columnas por 28 filas.
+
+### Qué hacer cuando se abre
+
+![Pantalla de inicio](docs/terminal-inicio.png)
+
+1. **Pulsa Enter** en *Show me how it works*. Un recorrido de siete pasos sube
+   un archivo, apaga una máquina, comprueba que el archivo sigue entero, apaga
+   también el NameNode y prueba los permisos. En cada paso solo pulsas Enter.
+2. **Sigue por tu cuenta.** Muévete con las flechas y pulsa Enter, o haz clic.
+   Debajo de los botones siempre dice qué hará Enter.
+3. **Rompe algo.** Ponte sobre una máquina (`dn1` a `dn5`) o un NameNode
+   (`nn1`, `nn2`) y pulsa Enter para apagarlo. Otro Enter lo enciende.
+   Con tres copias, dos máquinas pueden fallar a la vez y todo se sigue
+   leyendo. Si apagas una tercera antes de que se rehagan las copias (unos 6
+   segundos), algunos bloques quedan en rojo: no se borraron, vuelven al
+   encender una de las máquinas que los tiene.
+4. **Sube un archivo tuyo.** Arrástralo a la ventana y pulsa Enter.
+5. **Escribe comandos cuando quieras**, sin abrir nada: son los mismos del
+   [CLI](#4-referencia-rápida-de-comandos). `help` los explica todos.
+
+| En la pantalla | Qué es |
+| --- | --- |
+| `files` | El archivo elegido y los bloques en que se cortó. Enter pasa al siguiente. |
+| `nn1`, `nn2` | Los NameNodes. Uno está al mando y recuerda dónde está cada bloque; el otro espera en reserva. |
+| `dn1` a `dn5` | Los DataNodes, las máquinas que guardan los bloques. Los números son los bloques del archivo elegido. |
+| Número que se mueve | Un bloque que viaja de una máquina a otra. |
+| Rojo | Algo está apagado. Es el único color. |
+
+![Una máquina apagada y sus bloques copiados de nuevo en las demás](docs/terminal-fallo.png)
+
+Unos comandos para empezar:
+
+```text
+ls
+put "C:\mis archivos\notas.txt" notas.txt
+share notas.txt user:leo r
+as leo
+get /users/ana/notas.txt copia.txt
+stop dn2
+theme
+quit
+```
+
+`as` cambia entre las dos personas de la demo, `ana` y `leo`; `theme` cambia
+entre negro y blanco (también puedes abrirlo con `--light`).
+
+### Qué es real y qué cambia en esta demo
+
+Las siete máquinas son siete procesos reales en tu computador, con el mismo
+código, REST y gRPC del despliegue. Apagar una mata su proceso. Lo que cambia:
+
+- Los metadatos están en un archivo SQLite en vez de PostgreSQL.
+- Los tiempos son cortos (4 s para dar por perdida una máquina, 4 s de turno
+  para el NameNode) y los bloques miden 256 KB, para ver todo en segundos.
+- Las transferencias van más lentas a propósito y la animación de una copia
+  dura lo justo para verla. Cuándo sale y cuándo llega cada copia sí es real.
+- Todo se borra al salir. Para conservar datos usa la
+  [demo con Docker](#demo-local-con-docker).
+
+### Conectarlo a un clúster que ya está encendido
+
+```powershell
+.venv\Scripts\python -m tui --namenodes http://localhost:8001,http://localhost:8002 --username demo-admin
+```
+
+Pide la contraseña y necesita una cuenta de administrador. Desde ahí no se
+pueden apagar máquinas. Con la demo de Docker verás el mapa, pero subir y
+descargar solo funciona desde la red de Compose, porque los DataNodes no están
+expuestos a tu equipo.
+
+## Documentación
+
+- **Informe técnico:** [DFSha_Informe_Tecnico_v1.0.pdf](DFSha_Informe_Tecnico_v1.0.pdf)
+- [Arquitectura](docs/ARCHITECTURE.md), [contrato de API](docs/API.md) y
+  [guía de despliegue](docs/issues/09-docker-compose-and-cloud-deploy.md)
+
+El sistema tiene servicios NameNode para los metadatos, DataNodes para los
+bloques y un cliente Python con biblioteca, CLI y la interfaz de arriba.
 
 ## Demo local con Docker
 
@@ -419,3 +517,13 @@ académica con Terraform para AWS y RDS en
 [deploy/aws/README.md](deploy/aws/README.md); no abre servicios a Internet y
 no debe confundirse con un despliegue listo para producción mientras TLS/mTLS
 siga pendiente.
+
+## Créditos
+
+DFSha nació como un trabajo de equipo en
+[Valenciavm/DFS](https://github.com/Valenciavm/DFS), con aportes de
+[SamuelRivero50](https://github.com/SamuelRivero50),
+[Valenciavm](https://github.com/Valenciavm) y Sergio Delúquez. Este repositorio
+parte de ese trabajo y conserva su historial de commits. Aquí se añadieron la
+interfaz de terminal, el almacenamiento local con SQLite, el mapa del clúster en
+la API y arreglos en la reparación de copias.
