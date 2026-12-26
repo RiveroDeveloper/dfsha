@@ -1,4 +1,4 @@
-# Copy to terraform.tfvars and replace the values for your AWS Academy lab.
+# Copy to terraform.tfvars and replace the values for your AWS account.
 aws_region            = "us-east-1"
 instance_profile_name = "REPLACE_WITH_EXISTING_SSM_INSTANCE_PROFILE"
 source_ref            = "main"
@@ -7,6 +7,6 @@ postgres_master_username = "dfshaadmin"
 # Do not commit the real password or Terraform state.
 postgres_master_password = "REPLACE_WITH_A_RANDOM_PASSWORD_OF_16_OR_MORE_CHARACTERS"
 
-# Keep false for the lower-cost academic demo. Set true only if permitted and
+# Keep false for the lower-cost demo. Set true only if permitted and
 # the additional RDS cost is acceptable.
 postgres_multi_az = false

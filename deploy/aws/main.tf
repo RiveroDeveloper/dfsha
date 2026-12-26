@@ -305,7 +305,7 @@ resource "aws_instance" "compute" {
     source_repository = var.source_repository
     source_ref        = var.source_ref
     dockerfile        = each.value.role == "namenode" ? "docker/namenode.Dockerfile" : each.value.role == "datanode" ? "docker/datanode.Dockerfile" : "docker/client.Dockerfile"
-    image_tag         = "dfsha/${each.value.role}:academic-demo"
+    image_tag         = "dfsha/${each.value.role}:demo"
     role              = each.value.role
   })
 

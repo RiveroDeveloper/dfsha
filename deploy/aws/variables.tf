@@ -13,7 +13,7 @@ variable "project_name" {
 variable "environment" {
   description = "Deployment environment tag."
   type        = string
-  default     = "academic-demo"
+  default     = "demo"
 }
 
 variable "instance_profile_name" {
@@ -29,7 +29,7 @@ variable "instance_profile_name" {
 variable "source_repository" {
   description = "Public Git repository cloned by the EC2 bootstrap script."
   type        = string
-  default     = "https://github.com/Valenciavm/DFS.git"
+  default     = "https://github.com/RiveroDeveloper/dfsha.git"
 }
 
 variable "source_ref" {
@@ -92,7 +92,7 @@ variable "postgres_database_name" {
 }
 
 variable "postgres_master_username" {
-  description = "RDS administrative username. Use only for this academic deployment."
+  description = "RDS administrative username. Use only for this demo deployment."
   type        = string
   default     = "dfshaadmin"
 }
@@ -109,7 +109,7 @@ variable "postgres_master_password" {
 }
 
 variable "postgres_multi_az" {
-  description = "Enable RDS Multi-AZ. It is disabled by default to limit academic-demo cost."
+  description = "Enable RDS Multi-AZ. It is disabled by default to limit the cost of the demo."
   type        = bool
   default     = false
 }
