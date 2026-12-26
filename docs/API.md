@@ -73,6 +73,8 @@ Clients only ever receive `public_addr` values (called `addr` in the NameNode re
 | `JWT_SECRET` | required | HS256 signing secret for NameNode access tokens; never commit it |
 | `ADMIN_USER` / `ADMIN_PASSWORD` | unset | Optional pair that bootstraps the first admin account on first start |
 | `POSTGRES_DSN` | unset | Enables durable metadata/auth stores and NameNode lease-based HA |
+| `LOCAL_STORE_PATH` | unset | SQLite file for metadata/auth, shared by NameNodes **on one machine**, with the same lease-based HA. For local demos and tests; cannot be combined with `POSTGRES_DSN` |
+| `LIVENESS_PERIOD_S` / `REPLICATION_PERIOD_S` | 0 | How often the leader looks for dead nodes / missing copies. `0` keeps the built-in periods |
 | `UPLOAD_TTL_S` | 3600 | A `put` that is never committed is garbage-collected after this |
 | `LS_DEFAULT_LIMIT` | 1000 | Default page size for `ls` |
 | `LEASE_S` | 15 | NameNode leader lease duration (Section 9) |
@@ -636,6 +638,7 @@ Require a user with the `admin` role.
 | GET | `/v1/admin/nodes` | All DataNodes with state (`alive` / `dead`), free space, last heartbeat, block count |
 | GET | `/v1/admin/blocks/{block_id}` | Which nodes hold a block, and its replica count vs target |
 | GET | `/v1/admin/stats` | Totals: files, blocks, under-replicated blocks, live/dead nodes, bytes stored |
+| GET | `/v1/admin/cluster?limit=200` | The live block map: nodes, files with the place of each copy, copies in flight and locks. Used by `python -m tui` |
 | GET | `/health` | NameNode status (no authentication) |
 
 ```jsonc

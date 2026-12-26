@@ -71,6 +71,9 @@ class Settings:
     # --- high availability (API.md Section 9) ---
     lease_s: int = 15
     failover_grace_s: int = 30
+    #: periods of the leader's background tasks; 0 keeps the built-in ones
+    liveness_period_s: int = 0
+    replication_period_s: int = 0
     namenode_id: str = "nn1"
     namenode_url: str = "http://localhost:8000"
     namenode_host: str = "0.0.0.0"
@@ -94,6 +97,8 @@ class Settings:
     admin_password: str = field(default="", repr=False)
     #: PostgreSQL URL enables the persistent metadata and auth stores.
     postgres_dsn: str = field(default="", repr=False)
+    #: SQLite file shared by the NameNodes of ONE machine (development only).
+    local_store_path: str = ""
 
     def __post_init__(self) -> None:
         self.validate()
@@ -105,6 +110,8 @@ class Settings:
                 f"MIN_REPLICAS_COMMIT ({self.min_replicas_commit}) cannot exceed "
                 f"REPLICATION_FACTOR ({self.replication_factor}): no commit could ever succeed"
             )
+        if self.postgres_dsn and self.local_store_path:
+            raise ConfigError("POSTGRES_DSN and LOCAL_STORE_PATH cannot be used together")
         if self.block_chunk_size > self.block_size:
             raise ConfigError(
                 f"BLOCK_CHUNK_SIZE ({self.block_chunk_size}) cannot exceed "
@@ -172,6 +179,8 @@ def load_settings() -> Settings:
         mfa_challenge_ttl_s=_env_int("MFA_CHALLENGE_TTL_S", 300),
         lease_s=_env_int("LEASE_S", 15),
         failover_grace_s=_env_int("FAILOVER_GRACE_S", 30),
+        liveness_period_s=_env_int("LIVENESS_PERIOD_S", 0),
+        replication_period_s=_env_int("REPLICATION_PERIOD_S", 0),
         namenode_id=_env_str("NAMENODE_ID", "nn1"),
         namenode_url=_env_str("NAMENODE_URL", "http://localhost:8000").rstrip("/"),
         namenode_host=_env_str("NAMENODE_HOST", "0.0.0.0"),
@@ -184,6 +193,7 @@ def load_settings() -> Settings:
         admin_user=_env_str("ADMIN_USER", ""),
         admin_password=_env_str("ADMIN_PASSWORD", ""),
         postgres_dsn=_env_str("POSTGRES_DSN", ""),
+        local_store_path=_env_str("LOCAL_STORE_PATH", ""),
     )
 
 

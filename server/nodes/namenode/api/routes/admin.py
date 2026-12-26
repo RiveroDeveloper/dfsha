@@ -1,10 +1,11 @@
 """Admin and Health routes: /health, /v1/admin/*."""
 from __future__ import annotations
 
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Query, status
 
+from server.common.errors import DfshaError, ErrorCode
 from server.nodes.namenode.api.deps import get_current_user, get_namenode
 from server.nodes.namenode.api.schemas import ClusterStatsResponse, HealthResponse
 from server.nodes.namenode.auth_models import User
@@ -33,13 +34,23 @@ async def health(
     )
 
 
+@router.get("/v1/admin/cluster", status_code=status.HTTP_200_OK)
+async def get_cluster_map(
+    user: Annotated[User, Depends(get_current_user)],
+    nn: Annotated[Namenode, Depends(get_namenode)],
+    limit: Annotated[int, Query(ge=1, le=10000)] = 200,
+) -> dict[str, Any]:
+    """Live block map for monitors such as ``python -m tui``."""
+    if user.role != "admin":
+        raise DfshaError(ErrorCode.FORBIDDEN, "admin role required to view the cluster")
+    return nn.describe_cluster(limit)
+
+
 @router.get("/v1/admin/stats", status_code=status.HTTP_200_OK, response_model=ClusterStatsResponse)
 async def get_cluster_stats(
     user: Annotated[User, Depends(get_current_user)],
     nn: Annotated[Namenode, Depends(get_namenode)],
 ) -> ClusterStatsResponse:
-    from server.common.errors import DfshaError, ErrorCode
-
     if user.role != "admin":
         raise DfshaError(ErrorCode.FORBIDDEN, "admin role required to view stats")
 

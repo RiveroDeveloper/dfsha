@@ -57,6 +57,8 @@ class ClusterState:
     pending_commands: dict[str, list[Command]] = field(default_factory=dict)
     #: block_id -> {target node_id: monotonic start}, so a copy is not scheduled twice
     in_flight_replications: dict[str, dict[str, float]] = field(default_factory=dict)
+    #: block_id -> {target node_id: node ordered to send that copy}
+    replication_sources: dict[str, dict[str, str]] = field(default_factory=dict)
     #: node_id -> total bytes promised to uploads and copies in progress
     reserved_bytes: dict[str, int] = field(default_factory=dict)
     #: block_id -> {node_id: bytes} still held by that node's reservation. Tracked

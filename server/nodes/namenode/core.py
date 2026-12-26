@@ -20,6 +20,7 @@ import logging
 import random
 import re
 import secrets
+import sqlite3
 import uuid
 from collections import deque
 from collections.abc import Callable
@@ -74,6 +75,11 @@ from server.nodes.namenode.store import (
     InMemoryMetadataStore,
     MetadataStore,
 )
+from server.nodes.namenode.store.local import (
+    LocalAuthStore,
+    LocalDatabase,
+    LocalMetadataStore,
+)
 from server.nodes.namenode.store.postgres import (
     LeaderGuard,
     LeaderLease,
@@ -82,6 +88,11 @@ from server.nodes.namenode.store.postgres import (
 )
 
 logger = logging.getLogger(__name__)
+
+#: Stores shared by several NameNodes: a new leader reloads them after taking the lease.
+_SHARED_METADATA = (PostgresMetadataStore, LocalMetadataStore)
+_SHARED_AUTH = (PostgresAuthStore, LocalAuthStore)
+_DATABASE_ERRORS = (psycopg.Error, sqlite3.Error)
 
 P = ParamSpec("P")
 R = TypeVar("R")
@@ -160,6 +171,10 @@ class Namenode:
             store = PostgresMetadataStore(
                 database, now=self.clock.time(), load_on_init=False
             )
+        elif store is None and self.settings.local_store_path:
+            database = LocalDatabase(self.settings.local_store_path)
+            store = LocalMetadataStore(database, now=self.clock.time())
+            auth_store = auth_store or LocalAuthStore(database)
         self.store: MetadataStore = (
             store if store is not None else InMemoryMetadataStore(now=self.clock.time())
         )
@@ -232,9 +247,9 @@ class Namenode:
             raise RuntimeError("cannot become leader without PostgreSQL")
         try:
             self.database.leader_guard = LeaderGuard(self.node_id, lease.term)
-            if isinstance(self.store, PostgresMetadataStore):
+            if isinstance(self.store, _SHARED_METADATA):
                 self.store.load_snapshot()
-            if isinstance(self.auth_store, PostgresAuthStore):
+            if isinstance(self.auth_store, _SHARED_AUTH):
                 self.auth_store.load_cache()
                 self.auth_store.set_degraded(False)
             self._flush_pending_audit()
@@ -256,7 +271,7 @@ class Namenode:
     def _become_standby(self, lease: LeaderLease) -> None:
         if self.database is not None:
             self.database.leader_guard = None
-        if isinstance(self.auth_store, PostgresAuthStore):
+        if isinstance(self.auth_store, _SHARED_AUTH):
             self.auth_store.set_degraded(False)
         self._is_leader = False
         self._degraded = False
@@ -274,7 +289,7 @@ class Namenode:
             try:
                 lease = self.database.current_leader()
                 self._become_standby(lease)
-            except psycopg.Error:
+            except _DATABASE_ERRORS:
                 logger.exception("could not refresh leader status after stepdown")
                 return
             if (
@@ -293,7 +308,7 @@ class Namenode:
                     self.lease_expires_at = renewed.lease_expires_at
                     self.leader_url = renewed.url
                     if self._degraded:
-                        if isinstance(self.auth_store, PostgresAuthStore):
+                        if isinstance(self.auth_store, _SHARED_AUTH):
                             self.auth_store.load_cache()
                             self.auth_store.set_degraded(False)
                         self._flush_pending_audit()
@@ -312,10 +327,10 @@ class Namenode:
                 return
 
             self._become_standby(self.database.current_leader())
-        except psycopg.Error:
+        except _DATABASE_ERRORS:
             if self._is_leader:
                 self._degraded = True
-                if isinstance(self.auth_store, PostgresAuthStore):
+                if isinstance(self.auth_store, _SHARED_AUTH):
                     self.auth_store.set_degraded(True)
                 logger.exception(
                     "NameNode %s cannot renew its lease; continuing in read-only degraded mode",
@@ -817,6 +832,8 @@ class Namenode:
             raise DfshaError(ErrorCode.IS_A_DIRECTORY, f"{path} is a directory")
         if existing is not None and not overwrite:
             raise DfshaError(ErrorCode.ALREADY_EXISTS, f"{path} already exists")
+        if existing is not None:
+            self.check_lock(join_path(segments), actor.username, "exclusive")
 
         live = self._live_nodes()
         if len(live) < s.replication_factor:
@@ -1055,8 +1072,10 @@ class Namenode:
         flight = self.cluster.in_flight_replications.get(block.block_id)
         if flight is not None:
             flight.pop(node_id, None)
+            self.cluster.replication_sources.get(block.block_id, {}).pop(node_id, None)
             if not flight:
                 del self.cluster.in_flight_replications[block.block_id]
+                self.cluster.replication_sources.pop(block.block_id, None)
 
     def _schedule_deletion(self, blocks: list[BlockMetadata]) -> None:
         """Forgets blocks and tells every node that may hold them to delete them.
@@ -1073,6 +1092,7 @@ class Namenode:
             holders |= set(self.cluster.reservations.get(block_id, {}))
             self._release_block_reservations(block_id)
             self.cluster.replica_checksums.pop(block_id, None)
+            self.cluster.replication_sources.pop(block_id, None)
             for node_id in sorted(holders):
                 if node_id in self.cluster.datanodes:
                     self._enqueue(node_id, Command("delete", block_id))
@@ -1126,6 +1146,7 @@ class Namenode:
         self._require_permission(actor.username, canonical, Permission.READ)
         if isinstance(node, DirectoryMetadata):
             raise DfshaError(ErrorCode.IS_A_DIRECTORY, f"{canonical} is a directory")
+        self.check_lock(canonical, actor.username, "shared")
 
         now = self.clock.time()
         located: list[BlockLocation] = []
@@ -1191,6 +1212,7 @@ class Namenode:
         canonical = join_path(split_path(path))
         parent_path = join_path(split_path(canonical)[:-1])
         self._require_permission(actor.username, parent_path, Permission.READ_WRITE)
+        self.check_lock(canonical, actor.username, "exclusive")
         file = self.store.remove_file(canonical, self.clock.time())
         self.auth_store.remove_acl_subtree(canonical)
         self._schedule_deletion(file.blocks)
@@ -1415,8 +1437,12 @@ class Namenode:
           ``IN_FLIGHT_TIMEOUT_S`` so a lost command cannot block a repair forever.
         * Surplus replicas, for example when a dead node comes back after its blocks
           were re-created elsewhere, are ordered deleted from the fullest nodes.
+        * Nothing happens during the grace period after a failover: until every node
+          has sent its block report, replicas look lost when they are only unknown.
         """
         mono = self.clock.monotonic()
+        if mono < self._grace_until:
+            return ReplicationScan(under_replicated=0, unrecoverable=0, scheduled=0, deleted=0)
         self._expire_in_flight(mono)
         live = self._live_nodes()
 
@@ -1455,6 +1481,7 @@ class Namenode:
             self._enqueue(source, Command("replicate", block_id, [t.node_id for t in targets], token))
             for target in targets:
                 self.cluster.in_flight_replications.setdefault(block_id, {})[target.node_id] = mono
+                self.cluster.replication_sources.setdefault(block_id, {})[target.node_id] = source
                 self._reserve(block_id, target.node_id, block.size_bytes)
             scheduled += 1
 
@@ -1478,14 +1505,22 @@ class Namenode:
 
     def _expire_in_flight(self, mono: float) -> None:
         """Drops copies that timed out or whose target died, releasing their space."""
+        dead = {node_id for node_id, node in self.cluster.datanodes.items() if not node.is_alive}
         for block_id, targets in list(self.cluster.in_flight_replications.items()):
             for node_id, started in list(targets.items()):
-                node = self.cluster.datanodes.get(node_id)
-                if node is None or not node.is_alive or mono - started > IN_FLIGHT_TIMEOUT_S:
-                    del targets[node_id]
-                    self._release_reservation(block_id, node_id)
-            if not targets:
-                del self.cluster.in_flight_replications[block_id]
+                if (node_id not in self.cluster.datanodes or node_id in dead
+                        or mono - started > IN_FLIGHT_TIMEOUT_S):
+                    self._drop_in_flight(block_id, node_id)
+
+    def _drop_in_flight(self, block_id: str, target: str) -> None:
+        """Forgets one ordered copy, so that the next scan can order it again."""
+        targets = self.cluster.in_flight_replications[block_id]
+        del targets[target]
+        self.cluster.replication_sources.get(block_id, {}).pop(target, None)
+        self._release_reservation(block_id, target)
+        if not targets:
+            del self.cluster.in_flight_replications[block_id]
+            self.cluster.replication_sources.pop(block_id, None)
 
     # ---- garbage collection ------------------------------------------------
 
@@ -1530,6 +1565,91 @@ class Namenode:
             term=self.term,
         )
 
+    def describe_cluster(self, limit: int = 200) -> dict[str, object]:
+        """The block map as the leader sees it now: who holds, awaits or lost each block.
+
+        Unlike ``stats`` it includes uploads in progress and copies in flight, so a
+        monitor can show work while it happens. ``limit`` bounds the files listed.
+        """
+        now, mono = self.clock.time(), self.clock.monotonic()
+        self._expire_locks(now)
+        nodes = self.cluster.datanodes
+        held: dict[str, list[int]] = {node_id: [0, 0] for node_id in nodes}
+
+        def describe_block(block: BlockMetadata) -> dict[str, object]:
+            live = self._live_holders(block.block_id)
+            known = self.cluster.replicas.get(block.block_id, set())
+            return {
+                "block_id": block.block_id,
+                "index": block.index,
+                "size": block.size_bytes,
+                "checksum": block.checksum,
+                "replicas": live,
+                "unreachable": sorted(known - set(live)),
+                "pipeline": list(self.cluster.pipelines.get(block.block_id, ())),
+                "copying_to": sorted(self.cluster.in_flight_replications.get(block.block_id, {})),
+                "copying_from": dict(self.cluster.replication_sources.get(block.block_id, {})),
+            }
+
+        listed = [f for f in self.store.files() if f.status is not FileStatus.ABORTED]
+        for file in listed:
+            for block in file.blocks:
+                for node_id in self.cluster.replicas.get(block.block_id, ()):
+                    held[node_id][0] += 1
+                    held[node_id][1] += block.size_bytes
+        paths = sorted((self.store.path_of(f.file_id), f.status.value, f.file_id) for f in listed)
+        files = []
+        for path, status, file_id in paths[:limit]:
+            file = self.store.get_file_by_id(file_id)
+            if file is None:
+                continue
+            files.append({
+                "file_id": file_id,
+                "path": path,
+                "owner": file.owner,
+                "size": file.size_bytes,
+                "status": status,
+                "replication": file.replication,
+                "checksum": file.checksum,
+                "shared_with": {
+                    entry.subject: entry.permission.name.lower()
+                    for entry in self.auth_store.get_acl(path)
+                    if entry.permission is not Permission.NONE
+                },
+                "blocks": [describe_block(block) for block in file.blocks],
+            })
+        return {
+            "node_id": self.node_id,
+            "term": self.term,
+            "rebuilding": mono < self._grace_until,
+            "block_size": self.settings.block_size,
+            "replication": self.settings.replication_factor,
+            "dead_node_timeout_s": self.settings.dead_node_timeout_s,
+            "datanodes": [
+                {
+                    "node_id": node.node_id,
+                    "addr": node.public_addr,
+                    "alive": node.is_alive,
+                    "seconds_since_heartbeat": round(mono - node.last_seen_monotonic, 3),
+                    "blocks": held[node.node_id][0],
+                    "bytes": held[node.node_id][1],
+                    "free_bytes": node.free_bytes(),
+                }
+                for node in sorted(nodes.values(), key=lambda n: n.node_id)
+            ],
+            "total_files": len(paths),
+            "files": files,
+            "locks": [
+                {
+                    "path": lock["path"],
+                    "user": lock["user"],
+                    "type": lock["mode"],
+                    "expires_in_s": round(lock["expires_at"] - now, 1),
+                }
+                for lock in self._locks_by_id.values()
+            ],
+        }
+
     # ---- background tasks --------------------------------------------------
 
     async def run(self) -> None:
@@ -1567,10 +1687,12 @@ class Namenode:
         await server.serve()
 
     async def monitor_datanodes(self) -> None:
-        await self._every(LIVENESS_PERIOD_S, self.check_liveness)
+        await self._every(self.settings.liveness_period_s or LIVENESS_PERIOD_S, self.check_liveness)
 
     async def monitor_replication(self) -> None:
-        await self._every(REPLICATION_PERIOD_S, self.scan_replication)
+        await self._every(
+            self.settings.replication_period_s or REPLICATION_PERIOD_S, self.scan_replication
+        )
 
     async def garbage_collector(self) -> None:
         await self._every(GC_PERIOD_S, self.collect_garbage)
