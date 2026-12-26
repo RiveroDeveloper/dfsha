@@ -116,6 +116,46 @@ class TestRepair:
         assert (first.scheduled, second.scheduled) == (1, 0)
         assert len(replicate_commands(cluster)) == 1
 
+    def test_a_source_that_dies_is_replaced_at_the_next_scan(self, cluster, clock):
+        """The order must not wait for a dead node while another holder is alive."""
+        plan = upload(cluster, f"{HOME}/f", 4 * MIB)
+        first, *rest = (n.node_id for n in plan.blocks[0].pipeline)
+        kill(cluster, clock, first)
+        cluster.scan_replication()
+        (source, _), = replicate_commands(cluster)
+        cluster.cluster.pending_commands.clear()  # delivered, and lost with the node
+
+        clock.advance(31)
+        for node_id in cluster.cluster.datanodes:
+            if node_id not in (first, source):
+                cluster.record_heartbeat(node_id, 100 * GIB, 0)
+        assert cluster.check_liveness() == [source]
+
+        assert cluster.scan_replication().scheduled == 1
+        (other, command), = replicate_commands(cluster)
+        assert [other] == [n for n in rest if n != source]
+        assert len(command.targets) == 2
+        finish_copies(cluster)
+        assert cluster.scan_replication().under_replicated == 0
+        assert cluster.cluster.reserved_bytes == {} and cluster.cluster.replication_sources == {}
+
+    @pytest.mark.parametrize("end", ["source", "target"])
+    def test_a_node_that_restarts_quickly_does_not_hold_up_a_repair(self, cluster, clock, end):
+        """It lost the copy it was sending or receiving, though it was never seen as dead."""
+        plan = upload(cluster, f"{HOME}/f", 4 * MIB)
+        kill(cluster, clock, plan.blocks[0].pipeline[0].node_id)
+        cluster.scan_replication()
+        (source, command), = replicate_commands(cluster)
+        cluster.cluster.pending_commands.clear()
+
+        node = cluster.cluster.datanodes[source if end == "source" else command.targets[0]]
+        cluster.register_datanode(node.node_id, node.internal_addr, node.public_addr, node.capacity_bytes)
+
+        assert cluster.scan_replication().scheduled == 1
+        finish_copies(cluster)
+        assert cluster.scan_replication().under_replicated == 0
+        assert cluster.cluster.reserved_bytes == {}
+
     def test_the_target_space_is_reserved_while_the_copy_is_in_flight(self, cluster, clock):
         plan = upload(cluster, f"{HOME}/f", 4 * MIB)
         kill(cluster, clock, plan.blocks[0].pipeline[0].node_id)

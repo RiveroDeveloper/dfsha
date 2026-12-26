@@ -706,6 +706,7 @@ class Namenode:
             node.public_addr = public_addr
             node.capacity_bytes = capacity_bytes
             node.used_bytes = used_bytes
+            self._forget_copies_of(node_id)
         self._mark_seen(node)
         return node
 
@@ -1504,11 +1505,16 @@ class Namenode:
         return surplus
 
     def _expire_in_flight(self, mono: float) -> None:
-        """Drops copies that timed out or whose target died, releasing their space."""
+        """Drops copies that timed out or lost either end, releasing their space.
+
+        A dead source matters as much as a dead target: waiting for it would leave
+        the block short of copies until the timeout, while another holder is free.
+        """
         dead = {node_id for node_id, node in self.cluster.datanodes.items() if not node.is_alive}
         for block_id, targets in list(self.cluster.in_flight_replications.items()):
+            sources = self.cluster.replication_sources.get(block_id, {})
             for node_id, started in list(targets.items()):
-                if (node_id not in self.cluster.datanodes or node_id in dead
+                if (node_id not in self.cluster.datanodes or {node_id, sources.get(node_id)} & dead
                         or mono - started > IN_FLIGHT_TIMEOUT_S):
                     self._drop_in_flight(block_id, node_id)
 
@@ -1521,6 +1527,18 @@ class Namenode:
         if not targets:
             del self.cluster.in_flight_replications[block_id]
             self.cluster.replication_sources.pop(block_id, None)
+
+    def _forget_copies_of(self, node_id: str) -> None:
+        """A node that starts again lost the copies it was sending or receiving."""
+        for block_id, targets in list(self.cluster.in_flight_replications.items()):
+            sources = dict(self.cluster.replication_sources.get(block_id, {}))
+            for target in list(targets):
+                if node_id in (target, sources.get(target)):
+                    self._drop_in_flight(block_id, target)
+        if node_id in self.cluster.pending_commands:
+            self.cluster.pending_commands[node_id] = [
+                command for command in self.cluster.pending_commands[node_id] if command.cmd != "replicate"
+            ]
 
     # ---- garbage collection ------------------------------------------------
 
