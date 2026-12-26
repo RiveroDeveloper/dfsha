@@ -4,6 +4,8 @@
 
 > **Note for clients (v0.7):** `/v1/auth/login` no longer always returns a token. For a user with 2FA enabled it returns `{ "mfa_required": true, "challenge": ... }` and the token comes from `/v1/auth/login/2fa`. Branch on `mfa_required`. See Section 4.1.1.
 
+> **Not everything here is built yet.** TLS and mutual TLS, encryption at rest, two-factor login, login rate limiting, gRPC reflection, `GET /v1/admin/nodes` and `GET /v1/admin/blocks/{block_id}` are designed only. See [Implementation status](ARCHITECTURE.md#implementation-status).
+
 > This document is the source of truth for how the components talk to each other.
 > Any change is made through a Pull Request.
 > If a running implementation disagrees with this document, **this document wins** until the change is agreed.
@@ -132,7 +134,7 @@ The shared secret lives only in environment variables of NameNodes and DataNodes
 - **TOTP 2FA** on interactive login and **mutual TLS** between nodes are required, not optional (Sections 2 and 4.1.1). Rate limiting applies to `login` and to 2FA code attempts.
 - Optional hardening (optional): per-node key rotation instead of one cluster secret, client-side encryption.
 
-### 2.3 Encryption
+### 2.3 Encryption (designed, not built)
 
 | Where | Mechanism |
 |---|---|
@@ -205,10 +207,10 @@ All require `Authorization` (JWT or API key), except `register` and `login`.
 |---|---|---|
 | POST | `/v1/auth/register` | Creates a user |
 | POST | `/v1/auth/login` | Credentials step: returns a JWT, or an MFA challenge if 2FA is enabled |
-| POST | `/v1/auth/login/2fa` | Code step: exchanges a challenge plus a TOTP (or recovery) code for a JWT |
-| POST | `/v1/auth/2fa/enroll` | Starts 2FA enrolment: returns the secret and its `otpauth://` URI, still disabled |
-| POST | `/v1/auth/2fa/verify` | Confirms enrolment with the first code; enables 2FA and returns the recovery codes **once** |
-| DELETE | `/v1/auth/2fa` | Disables 2FA (requires password **and** a valid code) |
+| POST | `/v1/auth/login/2fa` | _Not built._ Code step: exchanges a challenge plus a TOTP (or recovery) code for a JWT |
+| POST | `/v1/auth/2fa/enroll` | _Not built._ Starts 2FA enrolment: returns the secret and its `otpauth://` URI, still disabled |
+| POST | `/v1/auth/2fa/verify` | _Not built._ Confirms enrolment with the first code; enables 2FA and returns the recovery codes **once** |
+| DELETE | `/v1/auth/2fa` | _Not built._ Disables 2FA (requires password **and** a valid code) |
 | POST | `/v1/auth/apikeys` | Creates an API key |
 | GET | `/v1/auth/apikeys` | Lists the caller's API keys (never the secret) |
 | DELETE | `/v1/auth/apikeys/{key_id}` | Revokes an API key |
@@ -239,7 +241,7 @@ All require `Authorization` (JWT or API key), except `register` and `login`.
 { "key_id": "k_81f3", "name": "laptop-cli", "api_key": "dfsha_live_9d2c...", "created_at": "2026-10-16T14:30:00Z" }
 ```
 
-### 4.1.1 Two-factor authentication
+### 4.1.1 Two-factor authentication (designed, not built)
 
 ```jsonc
 // POST /v1/auth/2fa/enroll          (authenticated, 2FA not yet enabled)
@@ -554,7 +556,7 @@ On every read the DataNode verifies the GCM tag (and the checksum when serving t
 
 ### 6.5 Development and debugging
 
-Enable **gRPC server reflection** on the DataNodes in development, so the service can be inspected and called with `grpcurl` without the `.proto` at hand. Turn it off outside development.
+_Not built._ Enable **gRPC server reflection** on the DataNodes in development, so the service can be inspected and called with `grpcurl` without the `.proto` at hand. Turn it off outside development.
 
 ---
 
@@ -634,8 +636,8 @@ Require a user with the `admin` role.
 
 | Method | Path | Description |
 |---|---|---|
-| GET | `/v1/admin/nodes` | All DataNodes with state (`alive` / `dead`), free space, last heartbeat, block count |
-| GET | `/v1/admin/blocks/{block_id}` | Which nodes hold a block, and its replica count vs target |
+| GET | `/v1/admin/nodes` | _Not built._ All DataNodes with state (`alive` / `dead`), free space, last heartbeat, block count |
+| GET | `/v1/admin/blocks/{block_id}` | _Not built._ Which nodes hold a block, and its replica count vs target |
 | GET | `/v1/admin/stats` | Totals: files, blocks, under-replicated blocks, live/dead nodes, bytes stored |
 | GET | `/v1/admin/cluster?limit=200` | The live block map: nodes, files with the place of each copy, copies in flight and locks. Used by `python -m tui` |
 | GET | `/health` | NameNode status (no authentication) |

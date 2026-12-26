@@ -8,6 +8,23 @@ The code-level reference for the data model is [`NAMENODE_MODELS.md`](NAMENODE_M
 
 ---
 
+## Implementation status
+
+This document describes the full design. Some of it is **designed but not built
+yet**:
+
+| Not built yet | Today |
+|---|---|
+| TLS and mutual TLS between components | Plain HTTP and insecure gRPC channels; nodes identify themselves with a shared key |
+| AES-256-GCM encryption of blocks at rest | Blocks are stored unencrypted, with their SHA-256 |
+| TOTP two-factor login | The client library can answer a challenge, but the server never issues one |
+| Block allocation in batches | `put` allocates every block of the file at once |
+| Login rate limiting, gRPC server reflection | Not available |
+| `GET /v1/admin/nodes`, `GET /v1/admin/blocks/{block_id}` | `GET /v1/admin/cluster` returns the nodes and the location of every block |
+| Automatic promotion of the PostgreSQL replica | Manual |
+
+---
+
 ## 1. Service definition
 
 **Problem.** Store and retrieve large files across several machines so that no single machine failure loses data or stops the service, with controlled access and encrypted data.
@@ -42,7 +59,7 @@ flowchart LR
         NN2 -->|SQL| PG
     end
 
-    subgraph DP["Data plane (blocks, AES-256-GCM at rest)"]
+    subgraph DP["Data plane (blocks, AES-256-GCM at rest planned)"]
         direction LR
         DN1["DataNode 1"]
         DN2["DataNode 2"]
@@ -51,7 +68,7 @@ flowchart LR
         DN2 -->|"gRPC write pipeline"| DN3
     end
 
-    C -->|"metadata: REST/JSON over HTTPS<br/>JWT or API key"| NN1
+    C -->|"metadata: REST/JSON (HTTPS planned)<br/>JWT or API key"| NN1
     C -.->|"if NOT_LEADER: retry"| NN2
     C <-->|"block bytes: gRPC streaming over TLS<br/>block token in call metadata"| DP
     DP -->|"REST: register, heartbeat, block report<br/>(commands return in the response)"| NN1
@@ -61,11 +78,11 @@ High availability is part of the design from the start: two NameNodes (one leade
 
 | Interaction | Protocol | Notes |
 |---|---|---|
-| Client ↔ NameNode | REST/JSON over HTTPS | Metadata only; JWT or API key |
+| Client ↔ NameNode | REST/JSON (HTTPS planned) | Metadata only; JWT or API key |
 | Client ↔ DataNode | **gRPC** (HTTP/2 + Protocol Buffers) over TLS | Block read/write, streamed in chunks; block token in call metadata |
 | DataNode ↔ DataNode | **gRPC** over TLS | Write pipeline and re-replication, forwarded chunk by chunk |
-| DataNode → NameNode | REST/JSON over HTTPS, **mutual TLS** | Register, heartbeat, block report; commands come back in the response |
-| NameNode ↔ NameNode | REST/JSON over HTTPS, **mutual TLS** | `/v1/ha/status` and `/v1/ha/stepdown`: role and `term` discovery, leader handover, degraded-mode reporting. Coordination of record still goes through the lease row, so the channel is never required for correctness |
+| DataNode → NameNode | REST/JSON; HTTPS and **mutual TLS** planned | Register, heartbeat, block report; commands come back in the response |
+| NameNode ↔ NameNode | REST/JSON; HTTPS and **mutual TLS** planned | `/v1/ha/status` and `/v1/ha/stepdown`: role and `term` discovery, leader handover, degraded-mode reporting. Coordination of record still goes through the lease row, so the channel is never required for correctness |
 | NameNode ↔ database | SQL over TLS | Private network only; only the primary is written (Section 5.2) |
 
 The NameNode serves **REST only**; gRPC exists only on the DataNodes (block service).
@@ -410,6 +427,8 @@ opt-in integration tests and the manual replication acceptance procedure.
 > Hence the minimum of **five DataNodes** in Section 10. With five nodes and factor 3 each node holds roughly three fifths of the blocks: no node has the whole file, every block still has three copies, and both properties are observable and independent.
 
 **6.3 Incremental block allocation.**
+**Designed, not built:** today `put` allocates every block at once.
+
 `put` does **not** allocate the whole file up front. It reserves the path and returns a `file_id`; the client then requests blocks in batches as it uploads, and declares the total size at `commit`.
 
 Allocating everything in one response had four problems, all of them growing with file size:
@@ -494,6 +513,8 @@ This is what makes a DataNode failure during a write survivable rather than mere
 
 ## 9. Security design
 
+TLS, mutual TLS, encryption at rest and 2FA are designed but not built (see [Implementation status](#implementation-status)).
+
 | Threat / requirement | Control |
 |---|---|
 | Eavesdropping on any hop | TLS on every channel |
@@ -510,9 +531,9 @@ This is what makes a DataNode failure during a write survivable rather than mere
 
 **Why mutual TLS is a requirement and not an extra.** Security is needed between data and control nodes. One shared secret in a header answers that weakly: anyone who reads it once can impersonate a DataNode for as long as it is not rotated. Mutual TLS makes the identity cryptographic and per node, and the cost is configuration rather than code, because the channels already need TLS certificates: going from TLS to mTLS is adding a client certificate and a verification mode. The cluster CA and the per-node certificates are generated by a script and never committed.
 
-### 9.1 Two-factor authentication (TOTP)
+### 9.1 Two-factor authentication (TOTP) — designed, not built
 
-Access control goes from user and password and ACLs up to 2FA and API keys.
+This section is the design; the server does not implement it yet.
 
 **Mechanism.** Time-based one-time passwords, RFC 6238: 6 digits, 30-second step, SHA-1 HMAC (the algorithm the authenticator apps implement), verified with a ±1 step window to absorb clock skew. Any standard authenticator works (Google Authenticator, Aegis, 1Password); `pyotp` is the implementation on our side.
 
@@ -610,6 +631,8 @@ Keep the raw numbers and a simple chart.
 
 ## 12. Test plan
 
+T11, T12, T21 and T22 cover features that are not built yet.
+
 | # | Scenario | Expected result | Quality |
 |---|---|---|---|
 | T1 | `put` a 100 MB random file then `get` it; compare SHA-256 | Identical | Replication & consistency |
@@ -647,7 +670,7 @@ Keep the raw numbers and a simple chart.
 - WORM only: no in-place partial updates. `write` at file level is expressed as a new version (decision 3 in Section 11 of `API.md`).
 - 2FA protects interactive login only; it is not re-checked per request, and API keys are exempt by design (Section 9.1).
 - The cluster needs **more DataNodes than the replication factor** to partition and to repair at all (Section 6.2). With exactly three nodes and factor 3 the system still works, but it mirrors instead of partitioning and cannot re-replicate.
-- Client-side encryption is optional.
+- Client-side encryption is not built.
 - Full POSIX access transparency (a FUSE mount) is not provided: the client exposes dynamic location transparency through a CLI and a library, but existing programs cannot open DFSha paths directly. A read-only mount is the natural extension (Section 14, open question A).
 - The block channel uses gRPC: it cannot be called from a browser or with plain `curl`, and debugging it needs `grpcurl` (with server reflection enabled in development).
 - gRPC needs HTTP/2 end to end: any load balancer or proxy placed in front of the DataNodes must support it.
@@ -676,7 +699,7 @@ This round came from checking the requirements line by line and from running the
 | 7 | Metadata store redundancy | **Replicated, not a single instance.** Primary + streaming hot standby locally, RDS Multi-AZ in the cloud. Was optional | Two NameNodes in front of one database only move the single point of failure one layer down, and the service must be highly redundant to avoid outages or loss of files |
 | 8 | Leader behaviour when the database is unreachable | **Keep leadership, degrade to read-only.** Reads from the cache, writes `503`, `degraded: true` | Stepping down would leave nobody serving, because no standby can acquire the lease either; a database outage would become a total outage. Also resolved a contradiction between Sections 5.2 and 7 |
 | 9 | Node-to-node identity | **Mutual TLS** with per-node certificates from a cluster CA, keeping the cluster secret as a second check. Was optional | Security is needed between data and control nodes; one shared header value is impersonable by anyone who reads it once. Cost is configuration, since the channels already need TLS |
-| 10 | Two-factor authentication | **TOTP 2FA required** on interactive login, with API keys exempt as the non-interactive path (Section 9.1). Was optional, then briefly scoped out, then reinstated | Interactive logins and scripts need different protection, so both mechanisms exist |
+| 10 | Two-factor authentication | **TOTP 2FA required** on interactive login, with API keys exempt as the non-interactive path (Section 9.1). Was optional, then briefly scoped out, then reinstated | Interactive logins and scripts need different protection, so both mechanisms are planned; only API keys are built |
 | 11 | Cluster size floor | **At least 5 DataNodes**, i.e. more than `REPLICATION_FACTOR`. Was "optionally a fourth node" | Measured on 3 nodes: every block lands on every node, so partitioning is indistinguishable from mirroring, and re-replication is impossible because repair needs a node that does not hold the block. T4 and T13 could not pass |
 | 12 | Block allocation | **Batched during the upload** instead of the whole file at `put` (Section 6.3) | The `put` response, the token lifetimes, the staleness of placement decisions and the reserved capacity all grew with file size. `MAX_FILE_SIZE_BYTES` was the symptom of the design, and file size is a scalability dimension |
 | 13 | Dead hop in a write pipeline | **Skip it and forward to the next live node** (Section 6.5) | Measured: with the middle node of a 3-node chain down, three replicas became one, below the write quorum, forcing a full re-upload. Section 7 already promised the pipeline would continue |
